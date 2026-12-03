@@ -3,8 +3,23 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import { Platform } from 'react-native';
 
-const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL!;
-const supabaseKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY!;
+// Read without the non-null assertion. `expo export --platform web` static-renders every
+// route in Node, where these are absent, and createClient throws on an empty URL at import
+// time — which failed the whole export rather than the one page that needs a backend.
+// Missing config now degrades to the standard local Supabase URL so the export can render,
+// and the warning below means any real auth or data call fails visibly instead of silently.
+const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
+const supabaseKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY;
+
+if (!supabaseUrl || !supabaseKey) {
+  console.warn(
+    '[zetto] EXPO_PUBLIC_SUPABASE_URL / EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY are not set. ' +
+      'Auth and data calls will fail. Copy .env.example to .env and fill both in for local development.',
+  );
+}
+
+const resolvedUrl = supabaseUrl || 'http://localhost:54321';
+const resolvedKey = supabaseKey || 'public-anon-key';
 
 /**
  * Platform-aware storage adapter.
@@ -33,7 +48,7 @@ const webStorage = {
 
 const storage = Platform.OS === 'web' ? webStorage : AsyncStorage;
 
-export const supabase = createClient(supabaseUrl, supabaseKey, {
+export const supabase = createClient(resolvedUrl, resolvedKey, {
   auth: {
     storage,
     autoRefreshToken: true,
