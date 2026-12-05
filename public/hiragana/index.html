@@ -1,154 +1,168 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-AU">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hiragana chart with romaji — read Japanese kana</title>
-<meta name="description" content="The full basic hiragana chart with romaji and pronunciation notes, plus how hiragana works in real Japanese. Then try Zetto's free three-minute spoken lesson.">
-<meta property="og:title" content="Hiragana chart with romaji — read Japanese kana">
-<meta property="og:description" content="Every basic hiragana with romaji, dakuten and small kana explained, and a free spoken lesson.">
-<meta property="og:type" content="website">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to learn hiragana without an app — the three-minute loop that works</title>
+<meta name="description" content="A no-app method for getting past the hiragana plateau: say the sounds out loud, produce under time, then use them. Includes a free three-minute lesson.">
+<link rel="canonical" href="https://axion-au.github.io/zetto/hiragana/">
+<meta name="robots" content="index,follow">
+<meta property="og:type" content="article">
+<meta property="og:title" content="How to learn hiragana without an app">
+<meta property="og:description" content="A no-app method for getting past the hiragana plateau: say the sounds out loud, produce under time, then use them. Includes a free three-minute lesson.">
+<meta property="og:url" content="https://axion-au.github.io/zetto/hiragana/">
+<meta property="og:site_name" content="Zetto">
 <style>
-  :root{
-    color-scheme: dark;
-    --bg:#0e1014; --panel:#161a21; --ink:#eceef2; --muted:#98a0ac;
-    --rule:#242a34; --accent:#e0533d; --good:#6fbf73;
+  :root {
+    --bg: #faf7f2;
+    --ink: #1f2933;
+    --muted: #52606d;
+    --rule: #e4ddd2;
+    --accent: #b45309;
+    --accent-ink: #7c2d12;
+    --card: #ffffff;
   }
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--ink);
-    font:16px/1.6 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
-  .wrap{max-width:820px;margin:0 auto;padding:3rem 1.2rem 6rem}
-  h1{font-size:1.9rem;line-height:1.2;margin:0 0 .5rem;letter-spacing:-.01em}
-  h2{font-size:1.15rem;margin:2.2rem 0 .6rem}
-  .sub{color:var(--muted);margin:0 0 1.6rem}
-  p{margin:0 0 1rem}
-  .panel{background:var(--panel);border:1px solid var(--rule);border-radius:12px;padding:1.2rem 1.3rem;margin:0 0 1.2rem}
-  .grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.55rem}
-  .kana{background:#12161c;border:1px solid var(--rule);border-radius:8px;padding:.55rem .3rem;text-align:center}
-  .kana .jp{font-size:1.7rem;line-height:1.1;display:block}
-  .kana .ro{color:var(--muted);font-size:.78rem;display:block;margin-top:.2rem}
-  .row{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;margin-top:.4rem}
-  a.button,button{font:inherit;padding:.6rem 1rem;border-radius:8px;cursor:pointer;
-    border:1px solid var(--rule);background:#1e232c;color:var(--ink);text-decoration:none;display:inline-block}
-  a.button:hover,button:hover{border-color:#39424f}
-  a.primary,button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-  .muted{color:var(--muted)}
-  .footer{color:var(--muted);font-size:.86rem;margin-top:2.5rem;border-top:1px solid var(--rule);padding-top:1.2rem}
-  a{color:var(--accent)}
-  code{background:#12161c;border:1px solid var(--rule);border-radius:4px;padding:.05rem .3rem}
-  @media (max-width:520px){ .grid{grid-template-columns:repeat(4,minmax(0,1fr))} .wrap{padding-top:2rem} }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 1.0625rem/1.65 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  a { color: var(--accent-ink); }
+  a:focus-visible, .btn:focus-visible { outline: 3px solid #f59e0b; outline-offset: 3px; }
+  .wrap { width: 100%; max-width: 42rem; margin: 0 auto; padding: 0 1.15rem; }
+  header.site { padding: 1.1rem 0; border-bottom: 1px solid var(--rule); }
+  header.site .wrap { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+  .brand { font-weight: 700; letter-spacing: .02em; text-decoration: none; color: var(--ink); }
+  .brand span { color: var(--accent); }
+  .top-link { font-size: .92rem; text-decoration: none; color: var(--muted); }
+  .top-link:hover { color: var(--accent-ink); }
+  main { padding: 2rem 0 1rem; }
+  h1 { font-size: clamp(1.7rem, 6vw, 2.35rem); line-height: 1.16; letter-spacing: -0.01em; margin: .2rem 0 .9rem; }
+  p { margin: 0 0 1.05rem; }
+  .lede { font-size: 1.12rem; color: var(--ink); }
+  h2 { font-size: 1.22rem; line-height: 1.3; margin: 2rem 0 .55rem; }
+  .step-no { color: var(--accent); font-variant-numeric: tabular-nums; font-weight: 700; margin-right: .15rem; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: 14px;
+    padding: 1.25rem 1.15rem;
+    margin: 1.6rem 0;
+  }
+  .card h2 { margin-top: 0; }
+  .cta {
+    display: inline-block;
+    background: var(--accent);
+    color: #fff;
+    text-decoration: none;
+    font-weight: 700;
+    padding: .95rem 1.25rem;
+    border-radius: 12px;
+    min-height: 48px;
+    line-height: 1.2;
+  }
+  .cta:hover { background: #92400e; }
+  .cta .arrow { margin-left: .35rem; }
+  .choices { display: grid; gap: .7rem; margin: 1rem 0 .3rem; }
+  .btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    min-height: 52px;
+    padding: .85rem 1.1rem;
+    border-radius: 12px;
+    border: 1.5px solid var(--accent);
+    color: var(--accent-ink);
+    background: #fff;
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn.primary:hover { background: #92400e; }
+  .btn:hover { border-color: var(--accent-ink); }
+  .fine { font-size: .9rem; color: var(--muted); }
+  .note { border-left: 3px solid var(--accent); padding: .1rem 0 .1rem .9rem; color: var(--muted); }
+  ul { padding-left: 1.2rem; margin: 0 0 1.05rem; }
+  li { margin: .3rem 0; }
+  footer { border-top: 1px solid var(--rule); margin-top: 2.5rem; padding: 1.4rem 0 2.5rem; }
+  footer p { color: var(--muted); font-size: .88rem; margin: 0; }
+  @media (min-width: 34rem) {
+    .choices { grid-template-columns: 1fr; }
+  }
 </style>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "HowTo",
+  "name": "How to learn hiragana without an app",
+  "description": "A no-app method for getting past the hiragana plateau: say the sounds out loud, produce under time, then use them.",
+  "inLanguage": "en-AU",
+  "totalTime": "PT3M",
+  "step": [
+    { "@type": "HowToStep", "name": "One row a day, said aloud", "text": "Take five kana. Say each sound out loud as you write it once. Cover the chart and say the row from memory." },
+    { "@type": "HowToStep", "name": "Produce under a clock", "text": "Read the English, say the Japanese out loud, and time the gap. Under about three seconds is automatic; over eight means it is still being assembled." },
+    { "@type": "HowToStep", "name": "Use it immediately", "text": "Read one real sentence that uses the kana you just learned. A menu, a sign, a song line — anything real beats another drill screen." },
+    { "@type": "HowToStep", "name": "Drop romaji early", "text": "Once you can say a row, read the kana form first and only check romaji to confirm." }
+  ]
+}
+</script>
 </head>
 <body>
-<div class="wrap">
-
-<h1>Hiragana, in one page.</h1>
-<p class="sub">Every basic hiragana with its romaji, the marks that change the sound, and a free
-three-minute lesson where you say the phrases out loud. No account, nothing to install.</p>
-
-<div class="panel">
-  <h2 style="margin-top:0">The basic chart</h2>
-  <p class="muted">Read left to right, top to bottom. The vowels run a, i, u, e, o.</p>
-  <div class="grid" id="chart"></div>
-</div>
-
-<div class="panel">
-  <h2 style="margin-top:0">What changes the sound</h2>
-  <p><strong>Dakuten</strong> (two small strokes) voices a consonant: か <span class="muted">ka</span> → が <span class="muted">ga</span>, さ → ざ, た → だ, は → ば. <strong>Handakuten</strong> (a small circle) turns は-row into p sounds: は → ぱ.</p>
-  <p><strong>Small kana</strong> combine: き + ゃ = きゃ <span class="muted">kya</span>. A small っ doubles the next consonant, so きって is <span class="muted">kitte</span>, not <span class="muted">kite</span>. A long vowel is held, not repeated.</p>
-  <p><strong>Why it matters:</strong> hiragana is the base script. Once you can read it without translating in your head, every textbook, menu and sign stops being a picture and becomes a word.</p>
-</div>
-
-<div class="panel">
-  <h2 style="margin-top:0">Read it, then say it</h2>
-  <p>Reading silently is half the skill. Zetto's free lesson gives you three real phrases, a timed
-  production drill, and honest feedback on how fast you retrieved each one.</p>
-  <div class="row">
-    <a class="button primary" href="../lesson/" data-cta="lesson">Try the three-minute lesson</a>
-    <a class="button" href="../" data-cta="app">Open the full Zetto session</a>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="https://axion-au.github.io/zetto/">Zetto<span>.</span></a>
+    <a class="top-link" href="https://axion-au.github.io/zetto/lesson/">Free lesson &rarr;</a>
   </div>
-</div>
+</header>
 
-<p class="footer">
-  No account, no email capture. This page uses privacy-friendly, cookie-free analytics (self-hosted
-  Umami): it counts the visit and which buttons were pressed, sets no cookies, stores no raw IP and
-  sends no personal data. It does not run for headless or automated browsers, when Do Not Track or
-  Global Privacy Control is set, or when you opt out with <code>?analytics=off</code>. Zetto is built
-  by Axion Ventures in Melbourne. The audio is your browser's Japanese voice, so quality varies by
-  device.
-</p>
+<main class="wrap">
+  <article>
+    <h1>How to learn hiragana without an app</h1>
 
-</div>
-<script>
-(function () {
-  var rows = [
-    ['あ','a'],['い','i'],['う','u'],['え','e'],['お','o'],
-    ['か','ka'],['き','ki'],['く','ku'],['け','ke'],['こ','ko'],
-    ['さ','sa'],['し','shi'],['す','su'],['せ','se'],['そ','so'],
-    ['た','ta'],['ち','chi'],['つ','tsu'],['て','te'],['と','to'],
-    ['な','na'],['に','ni'],['ぬ','nu'],['ね','ne'],['の','no'],
-    ['は','ha'],['ひ','hi'],['ふ','fu'],['へ','he'],['ほ','ho'],
-    ['ま','ma'],['み','mi'],['む','mu'],['め','me'],['も','mo'],
-    ['や','ya'],['',''],['ゆ','yu'],['',''],['よ','yo'],
-    ['ら','ra'],['り','ri'],['る','ru'],['れ','re'],['ろ','ro'],
-    ['わ','wa'],['',''],['',''],['',''],['を','wo'],
-    ['ん','n'],['',''],['',''],['',''],['','']
-  ];
-  var chart = document.getElementById('chart');
-  rows.forEach(function (row) {
-    if (!row[0]) return;
-    var cell = document.createElement('div');
-    cell.className = 'kana';
-    var jp = document.createElement('span');
-    jp.className = 'jp';
-    jp.textContent = row[0];
-    var ro = document.createElement('span');
-    ro.className = 'ro';
-    ro.textContent = row[1];
-    cell.appendChild(jp);
-    cell.appendChild(ro);
-    chart.appendChild(cell);
-  });
-})();
-</script>
-<script src="../analytics.js"></script>
-<script>
-(function () {
-  var A = window.zettoAnalytics || { enabled: false, utm: {}, track: function () {} };
-  var page = 'zetto_hiragana';
+    <p class="lede">Most &ldquo;learn hiragana&rdquo; advice stops at recognition. You can match <strong>あ</strong> to &ldquo;a&rdquo; on a chart and still freeze when a real sentence appears. The missing step is production: saying the sound out loud, from memory, before you feel ready. That is the loop below, and it needs no app.</p>
 
-  function ev(name, props) {
-    if (!A.enabled) return;
-    var data = {};
-    var key;
-    for (key in A.utm) if (Object.prototype.hasOwnProperty.call(A.utm, key)) data[key] = A.utm[key];
-    for (key in (props || {})) if (Object.prototype.hasOwnProperty.call(props, key)) data[key] = props[key];
-    A.track(name, data);
-  }
+    <h2><span class="step-no">Step 1</span> One row a day, said aloud.</h2>
+    <p>Take five kana. Say each sound out loud as you write it once. Then cover the chart and say the row from memory. Do not move on until you can say the row without looking.</p>
 
-  ev('hiragana_view', { page: page });
-  if (typeof A.markVisit === 'function') A.markVisit();
+    <h2><span class="step-no">Step 2</span> Produce under a clock.</h2>
+    <p>Pick a short phrase you have just learned. Read the English, say the Japanese out loud, and time the gap. Under about three seconds is automatic; over eight means it is still being assembled, not retrieved. Re-test that phrase before adding more.</p>
 
-  document.addEventListener('click', function (event) {
-    var target = event.target;
-    if (!target || !target.closest) return;
+    <h2><span class="step-no">Step 3</span> Use it immediately.</h2>
+    <p>Read one real sentence that uses the kana you just learned. Recognition without use fades. A menu, a sign, a line from a song &mdash; anything real beats another drill screen.</p>
 
-    var cta = target.closest('[data-cta]');
-    if (cta) {
-      ev('cta_click', { page: page, target: cta.getAttribute('data-cta') });
-    }
+    <h2><span class="step-no">Step 4</span> Drop romaji early.</h2>
+    <p>Romaji is a crutch that lets your eye skip the kana. Once you can say a row, read the kana form first and only check romaji to confirm.</p>
 
-    var link = target.closest('a[href^="http"]');
-    if (link && link.hostname && link.hostname !== window.location.hostname) {
-      ev('outbound_click', {
-        page: page,
-        link_type: 'external',
-        destination: link.hostname,
-        context: link.getAttribute('data-cta') || 'body'
-      });
-    }
-  });
-})();
-</script>
+    <h2>What does not work on its own</h2>
+    <p>Tapping tiles and matching pairs build recognition, not retrieval. They are fine as a warm-up. They are not the method.</p>
+
+    <div class="card">
+      <h2>Try the free three-minute lesson</h2>
+      <p>The short version of this loop is here, with nothing to install:</p>
+      <p><a class="cta" href="https://axion-au.github.io/zetto/lesson/">Start the free lesson<span class="arrow">&rarr;</span></a></p>
+      <p class="fine">Three minutes. No app, no account, no download.</p>
+    </div>
+
+    <h2>Disclosure and the question</h2>
+    <p>Zetto is my own project (Axion Ventures, Melbourne), so treat this as a disclosure, not a recommendation. The free lesson is the whole demo. I am trying to find out whether the full version &mdash; it listens to your spoken answer, measures the gap, and moves difficulty &mdash; is worth A$12 a month to an actual beginner. If you try it, one honest &ldquo;no, because&hellip;&rdquo; is worth more to me than a polite sign-up.</p>
+
+    <div class="choices">
+      <a class="btn primary" href="mailto:hello@axionventures.com.au?subject=Zetto%20-%20hiragana%20page&amp;body=Yes%2C%20I%20would%20pay%20A%2412%2Fmonth.%0A%0AWhat%20I%27d%20want%20from%20it%3A%20">Yes, I would pay A$12/month</a>
+      <a class="btn" href="mailto:hello@axionventures.com.au?subject=Zetto%20-%20hiragana%20page&amp;body=Not%20for%20me.%0A%0AWhy%3A%20">Not for me</a>
+      <a class="btn" href="https://axion-au.github.io/zetto/lesson/">I tried the lesson</a>
+    </div>
+    <p class="fine">Yes and No open an email to hello@axionventures.com.au. Nothing is tracked.</p>
+
+    <p class="note">This page is a single static file: no scripts, no cookies, no third-party requests.</p>
+  </article>
+</main>
+
+<footer class="wrap">
+  <p>Zetto &middot; Axion Ventures, Melbourne &middot; <a href="https://axion-au.github.io/zetto/lesson/">free lesson</a></p>
+</footer>
 </body>
 </html>

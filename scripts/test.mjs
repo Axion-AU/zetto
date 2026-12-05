@@ -297,6 +297,8 @@ test('the product makes no third-party requests except the analytics endpoint', 
     const external = urls.filter(
       (url) =>
         !url.startsWith('http://www.w3.org/') &&
+        !url.startsWith('https://schema.org') &&
+        !url.startsWith('https://axion-au.github.io/') &&
         !url.startsWith('https://analytics.axionventures.com.au')
     );
     assert.deepEqual(external, [], `${file} has external URLs: ${external.join(', ')}`);
@@ -336,11 +338,28 @@ test('the public landing pages carry their funnel events', () => {
   }
   assert.ok(lesson.includes('analytics.js'), 'lesson page does not load analytics.js');
   assert.ok(lesson.includes('markVisit'), 'lesson page does not infer a return visit');
+});
 
+test('the hiragana page is a static, analytics-free channel page', () => {
   const kana = readFileSync(join(root, 'public', 'hiragana', 'index.html'), 'utf8');
-  assert.ok(kana.includes('hiragana_view'), 'hiragana page is missing hiragana_view');
-  assert.ok(kana.includes('cta_click'), 'hiragana page is missing cta_click');
-  assert.ok(kana.includes('analytics.js'), 'hiragana page does not load analytics.js');
+  assert.ok(kana.includes('<title>How to learn hiragana without an app'), 'hiragana page is missing its title');
+  assert.ok(
+    kana.includes('rel="canonical" href="https://axion-au.github.io/zetto/hiragana/"'),
+    'hiragana page is missing its canonical URL'
+  );
+  assert.ok(kana.includes('https://axion-au.github.io/zetto/lesson/'), 'hiragana page is missing the lesson link');
+  assert.ok(kana.includes('subject=Zetto%20-%20hiragana%20page'), 'hiragana page mailto subject is wrong');
+  for (const banned of [
+    'analytics.js',
+    'hiragana_view',
+    'gtag',
+    'googletagmanager',
+    'plausible',
+    'umami',
+    '<script src',
+  ]) {
+    assert.ok(!kana.includes(banned), `hiragana page must not include ${banned}`);
+  }
 });
 
 test('storage key and box ladder are stable', () => {
