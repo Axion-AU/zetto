@@ -2,7 +2,7 @@
 
 Zetto teaches adults to say Japanese out loud before a real person switches to English. It is not a tile-matching game and it does not sell a streak. A session is five minutes: hear a real phrase, produce it from the English under a clock, see the truth, fix a miss, and let the hard phrases come back.
 
-The live product is a static web app at **https://axion-au.github.io/zetto/** (also at `/zetto/lesson/`). It has no account, no backend, no API key, no analytics, and no third-party requests. Progress lives in the browser's `localStorage`.
+The live product is a static web app at **https://axion-au.github.io/zetto/** (also at `/zetto/lesson/` and `/zetto/hiragana/`). It has no account, no backend and no API key. Cookie-free, first-party activation events go to an Axion-owned self-hosted Umami collector; no vendor script and no free text is sent. Progress lives in the browser's `localStorage`. See [`docs/ANALYTICS.md`](docs/ANALYTICS.md) for the event dictionary and what is measured versus inferred.
 
 ## What is actually built
 
@@ -20,32 +20,36 @@ The live product is a static web app at **https://axion-au.github.io/zetto/** (a
 Requires Node 20+ (no install step for the product).
 
 ```bash
-npm test            # 22 automated tests: scheduling, queueing, data, wiring
+npm test            # 31 automated tests: scheduling, data, wiring, analytics, content truth
 npm run build:web   # writes the static site to dist/
 python3 -m http.server 8000 --directory dist
 # open http://localhost:8000/
+node scripts/e2e.mjs # real-browser acceptance run (needs a Chrome binary)
 ```
 
 The app is plain HTML, CSS, and ES modules. There is no bundler, no dependency install, and no build-time secret.
 
 ## Deploy
 
-Push to `main`. `.github/workflows/deploy.yml` runs the tests, builds `dist/` with `node scripts/build.mjs`, and publishes it with GitHub Pages. The same relative-path build is copied to both `dist/` and `dist/lesson/`, so `https://axion-au.github.io/zetto/` and `https://axion-au.github.io/zetto/lesson/` serve the same app.
+Push to `main`. `.github/workflows/deploy.yml` runs the tests, builds `dist/` with `node scripts/build.mjs`, and publishes it with GitHub Pages. The product is copied to `dist/` and `dist/lesson/`; the standalone `public/lesson/` and `public/hiragana/` pages are copied over their paths. So `https://axion-au.github.io/zetto/`, `/zetto/lesson/` and `/zetto/hiragana/` all deploy from one build.
 
 ## Repository map
 
 | Path | What it is |
 | --- | --- |
-| `product/` | The shipped app: `index.html`, `app.js`, `engine.js`, `curriculum.js`, `styles.css` |
-| `scripts/build.mjs` | Copies `product/` into `dist/` and `dist/lesson/` |
-| `scripts/test.mjs` | Node test runner suite for the engine, data, and DOM wiring |
+| `product/` | The shipped app: `index.html`, `app.js`, `activation.js`, `engine.js`, `curriculum.js`, `styles.css`, `analytics.js` |
+| `public/` | Standalone landing pages deployed verbatim: the three-minute lesson and the hiragana guide |
+| `scripts/build.mjs` | Copies `product/` into `dist/` and `dist/lesson/`, then overlays `public/` |
+| `scripts/test.mjs` | Node test runner suite for the engine, data, analytics rules, content truth and DOM wiring |
+| `scripts/content-reference.mjs` | Reviewed kana/romaji truth that every shipped phrase is checked against |
+| `scripts/e2e.mjs` | Real-browser acceptance run against a built site or the live URL |
+| `docs/ANALYTICS.md` | Event dictionary, privacy controls, and measured-versus-inferred notes |
 | `app/`, `src/`, `docs/` | Earlier Expo/Gemini prototype and its research notes. Not built, not deployed. Kept for history. |
-| `public/` | Earlier static demo. Not used by the current build. |
 
 ## Limitations a real user would still hit
 
 - Voice quality depends on an installed OS Japanese voice. On a device without one there is no audio model.
 - Word-level speech checking is Chromium-only and is treated as a hint; the app cannot judge whether an accent is understandable to a Japanese listener.
 - Thirty phrases is a starter set. A keen learner exhausts new material in about five sessions and then only reviews.
-- No account or sync: progress is per-browser and lost if site data is cleared.
-- No payment path and no analytics, so the A$12/month willingness-to-pay hypothesis remains unmeasured.
+- No account or sync: progress is per-browser and lost if site data is cleared. A return visit is inferred from that same local data, so the retention number is a floor.
+- No payment path. The A$12/month question records a stated answer, not a sale, so willingness to pay is directional rather than proven.

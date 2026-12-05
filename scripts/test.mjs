@@ -6,6 +6,14 @@ import { fileURLToPath } from 'node:url';
 
 import { curriculum, lessons } from '../product/curriculum.js';
 import {
+  ACTIVATION,
+  dayNumber,
+  priceRecord,
+  responseBucket,
+  visitUpdate,
+} from '../product/activation.js';
+import { KANA_ROMAJI, PHRASE_REFERENCE } from './content-reference.mjs';
+import {
   BOX_DAYS,
   DAY_MS,
   MAX_BOX,
@@ -272,8 +280,19 @@ test('the page wires every element it asks for', () => {
 });
 
 test('the product makes no third-party requests except the analytics endpoint', () => {
-  for (const file of ['index.html', 'app.js', 'engine.js', 'curriculum.js', 'styles.css', 'analytics.js']) {
-    const text = readFileSync(join(product, file), 'utf8');
+  const files = [
+    join(product, 'index.html'),
+    join(product, 'app.js'),
+    join(product, 'activation.js'),
+    join(product, 'engine.js'),
+    join(product, 'curriculum.js'),
+    join(product, 'styles.css'),
+    join(product, 'analytics.js'),
+    join(root, 'public', 'lesson', 'index.html'),
+    join(root, 'public', 'hiragana', 'index.html'),
+  ];
+  for (const file of files) {
+    const text = readFileSync(file, 'utf8');
     const urls = [...text.matchAll(/https?:\/\/[^\s"'<>)]+/g)].map((match) => match[0]);
     const external = urls.filter(
       (url) =>
@@ -293,6 +312,9 @@ test('the analytics loader excludes named automated and opted-out traffic', () =
     'opted-out',
     'analytics.axionventures.com.au',
     '5f55bc46-5f1f-4703-9dac-a647cbe44134',
+    'markVisit',
+    'return_visit',
+    'verification',
   ]) {
     assert.ok(loader.includes(token), `analytics.js is missing ${token}`);
   }
@@ -304,13 +326,16 @@ test('the public landing pages carry their funnel events', () => {
     'lesson_view',
     'lesson_start',
     'lesson_complete',
+    'step_complete',
     'price_interest_yes',
     'price_interest_no',
+    'price_answer',
     'outbound_click',
   ]) {
     assert.ok(lesson.includes(name), `lesson page is missing ${name}`);
   }
   assert.ok(lesson.includes('analytics.js'), 'lesson page does not load analytics.js');
+  assert.ok(lesson.includes('markVisit'), 'lesson page does not infer a return visit');
 
   const kana = readFileSync(join(root, 'public', 'hiragana', 'index.html'), 'utf8');
   assert.ok(kana.includes('hiragana_view'), 'hiragana page is missing hiragana_view');
@@ -321,4 +346,82 @@ test('the public landing pages carry their funnel events', () => {
 test('storage key and box ladder are stable', () => {
   assert.equal(STORAGE_KEY, 'zetto.v1');
   assert.deepEqual([...BOX_DAYS], [0, 1, 3, 7, 16, 35]);
+});
+
+/* ------------------------------------------------------------- activation */
+
+test('a return visit is inferred from local calendar days, not a server id', () => {
+  assert.equal(visitUpdate(null, BASE).isReturn, false);
+  const first = visitUpdate(null, BASE);
+  assert.equal(first.next.visits, 1);
+  assert.equal(first.next.firstSeen, BASE);
+
+  const sameDay = visitUpdate(first.next, BASE + 60 * 60 * 1000);
+  assert.equal(sameDay.isReturn, false, 'same day is not a return');
+  assert.equal(sameDay.next.visits, 2);
+
+  const nextDay = visitUpdate(first.next, BASE + DAY_MS);
+  assert.equal(nextDay.isReturn, true);
+  assert.equal(nextDay.dayGap, 1);
+  assert.equal(nextDay.next.firstSeen, BASE, 'first seen is preserved');
+});
+
+test('day numbers are local calendar days', () => {
+  assert.equal(dayNumber(BASE) + 1, dayNumber(BASE + DAY_MS));
+});
+
+test('response time is reported in stable buckets', () => {
+  assert.equal(responseBucket(1200), 'fast');
+  assert.equal(responseBucket(3000), 'fast');
+  assert.equal(responseBucket(3001), 'ok');
+  assert.equal(responseBucket(8000), 'ok');
+  assert.equal(responseBucket(8001), 'slow');
+  assert.equal(responseBucket(null), 'unknown');
+  assert.equal(responseBucket(Number.NaN), 'unknown');
+});
+
+test('the price answer is recorded with a fixed price and no free text', () => {
+  assert.deepEqual(priceRecord('yes', BASE), { answer: 'yes', price_aud: ACTIVATION.priceAud, at: BASE });
+  assert.equal(priceRecord('maybe', BASE).answer, 'maybe');
+  assert.equal(priceRecord('free-text answer', BASE), null);
+});
+
+/* --------------------------------------------------------- content truth */
+
+const stripPunct = (value) => value.replace(/[。、！？!?.,\s]/g, '');
+const stripRomaji = (value) => value.normalize('NFC').toLowerCase().replace(/[。、！？!?.,\s-]/g, '');
+
+test('every shipped phrase matches the reviewed content truth', () => {
+  assert.equal(PHRASE_REFERENCE.length, curriculum.phrases.length);
+  const truthById = new Map(PHRASE_REFERENCE.map((phrase) => [phrase.id, phrase]));
+  for (const phrase of curriculum.phrases) {
+    const truth = truthById.get(phrase.id);
+    assert.ok(truth, `${phrase.id} has no reviewed reference entry`);
+    assert.equal(phrase.kana, truth.kana, `${phrase.id} kana drifted from the reviewed truth`);
+    assert.equal(phrase.romaji, truth.romaji, `${phrase.id} romaji drifted from the reviewed truth`);
+    assert.equal(phrase.en, truth.en, `${phrase.id} English drifted from the reviewed truth`);
+    assert.deepEqual(phrase.chunks, truth.chunks, `${phrase.id} chunks drifted from the reviewed truth`);
+  }
+});
+
+test('reference segments rebuild the kana and the romaji exactly', () => {
+  for (const truth of PHRASE_REFERENCE) {
+    assert.ok(truth.segments.length > 0, `${truth.id} has no segments`);
+    const kana = truth.segments.map((segment) => segment.kana).join('');
+    assert.equal(stripPunct(kana), stripPunct(truth.kana), `${truth.id} segments do not rebuild the kana`);
+    const romaji = truth.segments.map((segment) => segment.romaji).join(' ');
+    assert.equal(stripRomaji(romaji), stripRomaji(truth.romaji), `${truth.id} segments do not rebuild the romaji`);
+  }
+});
+
+test('every kana glyph in the course has a reviewed reading', () => {
+  for (const truth of PHRASE_REFERENCE) {
+    for (const segment of truth.segments) {
+      for (const character of segment.kana) {
+        if (/[\u3040-\u309f\u30a0-\u30ff]/.test(character)) {
+          assert.ok(character in KANA_ROMAJI, `${truth.id} uses an unreviewed kana glyph: ${character}`);
+        }
+      }
+    }
+  }
 });

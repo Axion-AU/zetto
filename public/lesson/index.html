@@ -148,6 +148,7 @@ can do right now, with nothing to install.</p>
   }
 
   ev('lesson_view', { page: 'zetto_lesson', variant: 'three-minute' });
+  if (typeof A.markVisit === 'function') A.markVisit();
 
   var said = 0, total = 3;
 
@@ -174,6 +175,13 @@ can do right now, with nothing to install.</p>
       b.classList.add('done');
       said++;
       markStart('said_it');
+      ev('step_complete', {
+        step: 'said_it',
+        phrase: b.getAttribute('data-key'),
+        index: said,
+        total: total,
+        page: 'zetto_lesson'
+      });
       if (said === total) document.getElementById('start').disabled = false;
     });
   });
@@ -217,6 +225,12 @@ can do right now, with nothing to install.</p>
         elapsed_s: Math.round(Number(secs) * 10) / 10,
         page: 'zetto_lesson'
       });
+      ev('step_complete', {
+        step: 'produce',
+        drill: 'recommendation',
+        elapsed_s: Math.round(Number(secs) * 10) / 10,
+        page: 'zetto_lesson'
+      });
     }
     speak(drill.jp);
   });
@@ -247,6 +261,7 @@ can do right now, with nothing to install.</p>
       interval: 'month',
       page: 'zetto_lesson'
     });
+    ev('price_answer', { answer: 'yes', price_aud: 12, page: 'zetto_lesson' });
     reply('Then say so in your own words and I will add you to the list of people who get the next ' +
       'build: <a href="mailto:hello@axionventures.com.au?subject=Zetto%20-%20yes%20at%20A%2412%2Fmonth' +
       '&body=Yes%20at%20A%2412%2Fmonth.%20What%20I%20would%20want%20from%20it%3A%20">' +
@@ -262,6 +277,7 @@ can do right now, with nothing to install.</p>
       interval: 'month',
       page: 'zetto_lesson'
     });
+    ev('price_answer', { answer: 'no', price_aud: 12, page: 'zetto_lesson' });
     reply('Fair enough, and useful. If you tell me what would have to be true instead — a free ' +
       'month, a different skill, a different price — that is <a href="mailto:hello@axionventures.com.au' +
       '?subject=Zetto%20-%20why%20not&body=What%20would%20have%20to%20be%20true%3A%20">one line ' +

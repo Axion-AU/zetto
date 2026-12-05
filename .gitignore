@@ -151,3 +151,5 @@ vite.config.ts.timestamp-*
 
 expo-env.d.ts
 # @end expo-cli
+# Local end-to-end browser profiles
+.e2e-profile-*/

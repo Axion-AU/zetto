@@ -8,7 +8,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const source = join(root, 'product');
 const dist = join(root, 'dist');
 
-const required = ['index.html', 'app.js', 'engine.js', 'curriculum.js', 'styles.css', 'analytics.js'];
+const required = ['index.html', 'app.js', 'activation.js', 'engine.js', 'curriculum.js', 'styles.css', 'analytics.js'];
 for (const file of required) {
   if (!existsSync(join(source, file))) {
     console.error(`build: missing product/${file}`);

@@ -1,5 +1,10 @@
 import { curriculum, lessons, phraseById } from './curriculum.js';
 import {
+  ACTIVATION,
+  responseBucket,
+  visitUpdate,
+} from './activation.js';
+import {
   BOX_DAYS,
   DAY_MS,
   FAST_MS,
@@ -38,6 +43,38 @@ const ANALYTICS = (typeof window !== 'undefined' && window.zettoAnalytics) || {
 function trackEvent(name, props) {
   if (!ANALYTICS.enabled) return;
   ANALYTICS.track(name, Object.assign({}, ANALYTICS.utm, props || {}));
+}
+
+// Return is inferred from a local calendar day, not a server identity. Storage
+// can be blocked, in which case the visit is simply not counted as a return.
+function markVisit() {
+  try {
+    const raw = localStorage.getItem(ACTIVATION.visitKey);
+    const previous = raw ? JSON.parse(raw) : null;
+    const decision = visitUpdate(previous, Date.now());
+    localStorage.setItem(ACTIVATION.visitKey, JSON.stringify(decision.next));
+    if (decision.isReturn) {
+      trackEvent('return_visit', {
+        days_since_last_visit: decision.dayGap,
+        visit_number: decision.next.visits,
+      });
+    }
+  } catch {
+    // No storage, no inferred return. The lesson still runs.
+  }
+}
+
+function trackStepComplete(card, result, before) {
+  const after = state.phrases[card.id] || null;
+  trackEvent('step_complete', {
+    lesson: card.lesson,
+    phrase: card.id,
+    outcome: result.outcome,
+    ms_bucket: responseBucket(result.ms, FAST_MS, SLOW_MS),
+    phase: before && before.seen > 0 ? 'review' : 'new',
+    box_before: before ? before.box : 0,
+    box_after: after ? after.box : 0,
+  });
 }
 
 let state = loadState();
@@ -227,7 +264,7 @@ function beginSession() {
   retrying = false;
   lastHeard = null;
   save();
-  trackEvent('session_start', { mode: 'mixed' });
+  trackEvent('lesson_start', { mode: 'mixed' });
   setView('session');
 }
 
@@ -244,7 +281,7 @@ function startFocusedSession(lessonId) {
   retrying = false;
   lastHeard = null;
   save();
-  trackEvent('session_start', { mode: 'lesson', lesson: lessonId });
+  trackEvent('lesson_start', { mode: 'lesson', lesson: lessonId });
   setView('session');
 }
 
@@ -353,6 +390,7 @@ function onSaid() {
   if (!active || !card) return;
   const ms = stopTimer();
   const now = Date.now();
+  const before = state.phrases[card.id] || null;
   let result;
   if (retrying) {
     applyPractice(state, card.id, ms, now);
@@ -365,6 +403,7 @@ function onSaid() {
   active.lastResult = result;
   active.step = 'feedback';
   save();
+  trackStepComplete(card, result, before);
   renderSession();
 }
 
@@ -374,11 +413,14 @@ function onReveal() {
   if (!active || !card) return;
   const ms = stopTimer();
   const now = Date.now();
+  const before = state.phrases[card.id] || null;
   applyMiss(state, card.id, ms, now);
-  active.lastResult = { id: card.id, outcome: 'miss', ms: Math.round(ms), at: now };
+  const result = { id: card.id, outcome: 'miss', ms: Math.round(ms), at: now };
+  active.lastResult = result;
   active.step = 'remediate';
   retrying = false;
   save();
+  trackStepComplete(card, result, before);
   renderSession();
 }
 
@@ -388,11 +430,14 @@ function onMisheard() {
   if (!active || !card) return;
   const ms = stopTimer();
   const now = Date.now();
+  const before = state.phrases[card.id] || null;
   applyHold(state, card.id, ms, now);
-  active.lastResult = { id: card.id, outcome: 'hold', ms: Math.round(ms), at: now };
+  const result = { id: card.id, outcome: 'hold', ms: Math.round(ms), at: now };
+  active.lastResult = result;
   active.step = 'feedback';
   retrying = false;
   save();
+  trackStepComplete(card, result, before);
   renderSession();
 }
 
@@ -473,9 +518,11 @@ function finishCurrent(completed) {
   retrying = false;
   lastHeard = null;
   save();
-  trackEvent('session_complete', {
+  trackEvent('lesson_complete', {
     completed: completed === true,
     produced: lastSession ? lastSession.produced : 0,
+    phrases: lastSession ? lastSession.phraseIds.length : 0,
+    median_bucket: responseBucket(lastSession ? lastSession.medianMs : null, FAST_MS, SLOW_MS),
   });
   setView(lastSession ? 'summary' : 'home');
 }
@@ -765,11 +812,13 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
     wire();
     setView('home');
+    markVisit();
     trackEvent('app_view', { product: 'zetto' });
   });
 } else {
   wire();
   setView('home');
+  markVisit();
   trackEvent('app_view', { product: 'zetto' });
 }
 
@@ -779,6 +828,10 @@ window.Zetto = {
   getState: () => JSON.parse(JSON.stringify(state)),
   getView: () => view,
   render: () => render(),
+  analytics: () => ({
+    enabled: ANALYTICS.enabled === true,
+    excludedReason: ANALYTICS.excludedReason || null,
+  }),
   lessons,
   curriculum,
 };

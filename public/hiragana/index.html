@@ -127,6 +127,7 @@ three-minute lesson where you say the phrases out loud. No account, nothing to i
   }
 
   ev('hiragana_view', { page: page });
+  if (typeof A.markVisit === 'function') A.markVisit();
 
   document.addEventListener('click', function (event) {
     var target = event.target;
