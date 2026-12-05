@@ -24,8 +24,9 @@ const targetUrl = urlArgIndex >= 0 ? args[urlArgIndex + 1] : null;
 
 function findChrome() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
-  const fixed = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
-  for (const candidate of fixed) if (existsSync(candidate)) return candidate;
+  // Prefer a Playwright-managed headless shell when present: it is the same
+  // browser the run was validated against and avoids a system Chrome that may
+  // be a wrapper, need a display, or crash in a headless sandbox.
   try {
     for (const entry of readdirSync('/tmp/pw-browsers')) {
       const candidate = `/tmp/pw-browsers/${entry}/chrome-headless-shell-linux64/chrome-headless-shell`;
@@ -34,6 +35,8 @@ function findChrome() {
   } catch {
     // No Playwright cache.
   }
+  const fixed = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  for (const candidate of fixed) if (existsSync(candidate)) return candidate;
   return 'google-chrome';
 }
 
