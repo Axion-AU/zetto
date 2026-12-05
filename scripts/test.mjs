@@ -271,13 +271,51 @@ test('the page wires every element it asks for', () => {
   for (const id of unused) assert.ok(ids.has(id), `${id} should exist`);
 });
 
-test('the product makes no third-party network requests', () => {
-  for (const file of ['index.html', 'app.js', 'engine.js', 'curriculum.js', 'styles.css']) {
+test('the product makes no third-party requests except the analytics endpoint', () => {
+  for (const file of ['index.html', 'app.js', 'engine.js', 'curriculum.js', 'styles.css', 'analytics.js']) {
     const text = readFileSync(join(product, file), 'utf8');
     const urls = [...text.matchAll(/https?:\/\/[^\s"'<>)]+/g)].map((match) => match[0]);
-    const external = urls.filter((url) => !url.startsWith('http://www.w3.org/'));
+    const external = urls.filter(
+      (url) =>
+        !url.startsWith('http://www.w3.org/') &&
+        !url.startsWith('https://analytics.axionventures.com.au')
+    );
     assert.deepEqual(external, [], `${file} has external URLs: ${external.join(', ')}`);
   }
+});
+
+test('the analytics loader excludes named automated and opted-out traffic', () => {
+  const loader = readFileSync(join(product, 'analytics.js'), 'utf8');
+  for (const token of [
+    'navigator.webdriver',
+    'doNotTrack',
+    'globalPrivacyControl',
+    'opted-out',
+    'analytics.axionventures.com.au',
+    '5f55bc46-5f1f-4703-9dac-a647cbe44134',
+  ]) {
+    assert.ok(loader.includes(token), `analytics.js is missing ${token}`);
+  }
+});
+
+test('the public landing pages carry their funnel events', () => {
+  const lesson = readFileSync(join(root, 'public', 'lesson', 'index.html'), 'utf8');
+  for (const name of [
+    'lesson_view',
+    'lesson_start',
+    'lesson_complete',
+    'price_interest_yes',
+    'price_interest_no',
+    'outbound_click',
+  ]) {
+    assert.ok(lesson.includes(name), `lesson page is missing ${name}`);
+  }
+  assert.ok(lesson.includes('analytics.js'), 'lesson page does not load analytics.js');
+
+  const kana = readFileSync(join(root, 'public', 'hiragana', 'index.html'), 'utf8');
+  assert.ok(kana.includes('hiragana_view'), 'hiragana page is missing hiragana_view');
+  assert.ok(kana.includes('cta_click'), 'hiragana page is missing cta_click');
+  assert.ok(kana.includes('analytics.js'), 'hiragana page does not load analytics.js');
 });
 
 test('storage key and box ladder are stable', () => {

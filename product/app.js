@@ -29,6 +29,16 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const SPEECH = typeof window !== 'undefined' && 'speechSynthesis' in window;
+const ANALYTICS = (typeof window !== 'undefined' && window.zettoAnalytics) || {
+  enabled: false,
+  utm: {},
+  track: () => {},
+};
+
+function trackEvent(name, props) {
+  if (!ANALYTICS.enabled) return;
+  ANALYTICS.track(name, Object.assign({}, ANALYTICS.utm, props || {}));
+}
 
 let state = loadState();
 let view = 'home';
@@ -217,6 +227,7 @@ function beginSession() {
   retrying = false;
   lastHeard = null;
   save();
+  trackEvent('session_start', { mode: 'mixed' });
   setView('session');
 }
 
@@ -233,6 +244,7 @@ function startFocusedSession(lessonId) {
   retrying = false;
   lastHeard = null;
   save();
+  trackEvent('session_start', { mode: 'lesson', lesson: lessonId });
   setView('session');
 }
 
@@ -461,6 +473,10 @@ function finishCurrent(completed) {
   retrying = false;
   lastHeard = null;
   save();
+  trackEvent('session_complete', {
+    completed: completed === true,
+    produced: lastSession ? lastSession.produced : 0,
+  });
   setView(lastSession ? 'summary' : 'home');
 }
 
@@ -749,10 +765,12 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
     wire();
     setView('home');
+    trackEvent('app_view', { product: 'zetto' });
   });
 } else {
   wire();
   setView('home');
+  trackEvent('app_view', { product: 'zetto' });
 }
 
 // A small, explicit surface for the browser test. It reads state and renders,

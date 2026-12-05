@@ -114,15 +114,41 @@ can do right now, with nothing to install.</p>
 </div>
 
 <p class="footer">
-  No account, no email capture, no tracking on this page — there is no analytics script in it at all,
-  so the only signal I get is the one you choose to send. Zetto is built by Axion Ventures in
-  Melbourne. The phrases above are real; the audio is your browser's Japanese voice, so quality
-  varies by device. If a voice is silent, your browser has no Japanese voice installed.
+  No account, no email capture. This page uses privacy-friendly, cookie-free analytics (self-hosted
+  Umami): it counts the visit and which buttons were pressed, sets no cookies, stores no raw IP and
+  sends no personal data. It does not run for headless or automated browsers, when Do Not Track or
+  Global Privacy Control is set, or when you opt out with <code>?analytics=off</code>. Zetto is built
+  by Axion Ventures in Melbourne. The phrases above are real; the audio is your browser's Japanese
+  voice, so quality varies by device. If a voice is silent, your browser has no Japanese voice
+  installed.
 </p>
 
 </div>
+<script src="./analytics.js"></script>
 <script>
 (function () {
+  var A = window.zettoAnalytics || { enabled: false, utm: {}, track: function () {} };
+  var interest = '';
+  var started = false;
+  var completed = false;
+
+  function ev(name, props) {
+    if (!A.enabled) return;
+    var data = {};
+    var key;
+    for (key in A.utm) if (Object.prototype.hasOwnProperty.call(A.utm, key)) data[key] = A.utm[key];
+    for (key in (props || {})) if (Object.prototype.hasOwnProperty.call(props, key)) data[key] = props[key];
+    A.track(name, data);
+  }
+
+  function markStart(trigger) {
+    if (started) return;
+    started = true;
+    ev('lesson_start', { trigger: trigger, page: 'zetto_lesson' });
+  }
+
+  ev('lesson_view', { page: 'zetto_lesson', variant: 'three-minute' });
+
   var said = 0, total = 3;
 
   function speak(text) {
@@ -147,6 +173,7 @@ can do right now, with nothing to install.</p>
       b.textContent = 'Said ✓';
       b.classList.add('done');
       said++;
+      markStart('said_it');
       if (said === total) document.getElementById('start').disabled = false;
     });
   });
@@ -162,6 +189,7 @@ can do right now, with nothing to install.</p>
 
   startBtn.disabled = true;
   startBtn.addEventListener('click', function () {
+    markStart('drill_start');
     startBtn.disabled = true;
     stopBtn.disabled = false;
     answer.classList.remove('on');
@@ -182,7 +210,26 @@ can do right now, with nothing to install.</p>
       'is still being assembled rather than retrieved. Zetto would push and re-test this one before ' +
       'moving on.';
     answer.classList.add('on');
+    if (!completed) {
+      completed = true;
+      ev('lesson_complete', {
+        drill: 'recommendation',
+        elapsed_s: Math.round(Number(secs) * 10) / 10,
+        page: 'zetto_lesson'
+      });
+    }
     speak(drill.jp);
+  });
+
+  document.addEventListener('click', function (event) {
+    var link = event.target && event.target.closest ? event.target.closest('a[href^="mailto:"]') : null;
+    if (!link) return;
+    ev('outbound_click', {
+      link_type: 'email',
+      destination: 'hello@axionventures.com.au',
+      context: interest || 'lesson',
+      page: 'zetto_lesson'
+    });
   });
 
   function reply(text) {
@@ -192,6 +239,14 @@ can do right now, with nothing to install.</p>
   }
 
   document.getElementById('yes').addEventListener('click', function () {
+    interest = 'price_interest_yes';
+    ev('price_interest_yes', {
+      price: 'A$12/month',
+      amount: 12,
+      currency: 'AUD',
+      interval: 'month',
+      page: 'zetto_lesson'
+    });
     reply('Then say so in your own words and I will add you to the list of people who get the next ' +
       'build: <a href="mailto:hello@axionventures.com.au?subject=Zetto%20-%20yes%20at%20A%2412%2Fmonth' +
       '&body=Yes%20at%20A%2412%2Fmonth.%20What%20I%20would%20want%20from%20it%3A%20">' +
@@ -199,6 +254,14 @@ can do right now, with nothing to install.</p>
   });
 
   document.getElementById('no').addEventListener('click', function () {
+    interest = 'price_interest_no';
+    ev('price_interest_no', {
+      price: 'A$12/month',
+      amount: 12,
+      currency: 'AUD',
+      interval: 'month',
+      page: 'zetto_lesson'
+    });
     reply('Fair enough, and useful. If you tell me what would have to be true instead — a free ' +
       'month, a different skill, a different price — that is <a href="mailto:hello@axionventures.com.au' +
       '?subject=Zetto%20-%20why%20not&body=What%20would%20have%20to%20be%20true%3A%20">one line ' +

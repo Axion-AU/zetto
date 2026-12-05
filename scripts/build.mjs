@@ -8,7 +8,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const source = join(root, 'product');
 const dist = join(root, 'dist');
 
-const required = ['index.html', 'app.js', 'engine.js', 'curriculum.js', 'styles.css'];
+const required = ['index.html', 'app.js', 'engine.js', 'curriculum.js', 'styles.css', 'analytics.js'];
 for (const file of required) {
   if (!existsSync(join(source, file))) {
     console.error(`build: missing product/${file}`);
@@ -22,6 +22,20 @@ mkdirSync(dist, { recursive: true });
 // The app uses relative asset paths, so the same files work at / and /lesson/.
 cpSync(source, dist, { recursive: true });
 cpSync(source, join(dist, 'lesson'), { recursive: true });
+
+// Pages under public/ are deployed verbatim and may replace a generated copy
+// (for example, the focused three-minute lesson at /lesson/). The product app
+// stays at /; the standalone landing pages win at their own paths.
+const publicDir = join(root, 'public');
+if (existsSync(publicDir)) {
+  for (const entry of readdirSync(publicDir, { withFileTypes: true })) {
+    cpSync(join(publicDir, entry.name), join(dist, entry.name), {
+      recursive: entry.isDirectory(),
+      force: true
+    });
+  }
+}
+
 writeFileSync(join(dist, '.nojekyll'), '');
 writeFileSync(
   join(dist, 'build.json'),
