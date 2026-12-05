@@ -262,8 +262,8 @@ test('the page wires every element it asks for', () => {
   const app = readFileSync(join(product, 'app.js'), 'utf8');
   const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
   const used = new Set([
-    ...app.matchAll(/\$\('([^']+)'\)/g).map((match) => match[1]),
-    ...app.matchAll(/getElementById\('([^']+)'\)/g).map((match) => match[1]),
+    ...[...app.matchAll(/\$\('([^']+)'\)/g)].map((match) => match[1]),
+    ...[...app.matchAll(/getElementById\('([^']+)'\)/g)].map((match) => match[1]),
   ]);
   const missing = [...used].filter((id) => !ids.has(id));
   assert.deepEqual(missing, [], `missing ids: ${missing.join(', ')}`);
