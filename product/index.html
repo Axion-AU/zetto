@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zetto — speak Japanese before they switch to English</title>
+<meta name="description" content="A five-minute spoken Japanese session in your browser. Hear a real phrase, say it out loud, and let the hard ones come back. No account, no tiles, no streak guilt.">
+<meta name="theme-color" content="#0e1014">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230e1014'/%3E%3Crect x='2' y='2' width='60' height='60' rx='12' fill='none' stroke='%23d94032' stroke-width='3'/%3E%3Ctext x='32' y='44' font-family='sans-serif' font-size='34' font-weight='700' text-anchor='middle' fill='%23d94032'%3Eゼ%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <button class="brand" id="brand-home" type="button" aria-label="Zetto home">
+    <span class="brand-kana" aria-hidden="true">ゼット</span>
+    <span class="brand-latin">Zetto</span>
+  </button>
+  <button class="ghost small" id="nav-progress" type="button">Progress</button>
+</header>
+
+<p class="voice-note" id="voice-note" role="status" hidden></p>
+
+<main id="main">
+  <!-- HOME -->
+  <section class="view" id="view-home">
+    <p class="eyebrow">A FIVE-MINUTE SPOKEN SESSION</p>
+    <h1>Say the sentence before they switch to English.</h1>
+    <p class="lede">Hear a real Japanese phrase. Say it out loud from the English. The phrases you fumble come back until they are automatic. No account, no multiple choice, nothing to install.</p>
+
+    <div class="stats" id="home-stats" hidden>
+      <div class="stat"><span class="stat-number" id="stat-known">0</span><span class="stat-label">you can say</span></div>
+      <div class="stat"><span class="stat-number" id="stat-due">0</span><span class="stat-label">due now</span></div>
+      <div class="stat"><span class="stat-number" id="stat-streak">0</span><span class="stat-label">day streak</span></div>
+    </div>
+
+    <button class="primary big" id="start-btn" type="button">Start a five-minute session</button>
+    <p class="small muted" id="resume-note" hidden></p>
+    <p class="return-reason" id="home-return"></p>
+
+    <div class="rule"></div>
+    <h2 class="section-title">Three lessons, thirty phrases</h2>
+    <div class="lesson-list" id="lesson-list"></div>
+
+    <div class="rule"></div>
+    <h2 class="section-title">What happens in the five minutes</h2>
+    <ol class="steps">
+      <li><strong>You hear it.</strong> A Japanese voice says the phrase. Play it as often as you want, normal or slow.</li>
+      <li><strong>You say it.</strong> The English meaning appears and the clock starts. You produce the Japanese out loud, not by tapping.</li>
+      <li><strong>You see the truth.</strong> Your time, what the browser heard, and the phrase. Fast answers move forward; slow ones stay put; misses return tomorrow.</li>
+    </ol>
+
+    <div class="rule"></div>
+    <p class="small muted">Progress lives in this browser only. There is no account, no sync, and no analytics script on this page. <button class="linkish" id="home-reset-btn" type="button">Reset this browser's progress</button>.</p>
+  </section>
+
+  <!-- SESSION -->
+  <section class="view" id="view-session" hidden>
+    <div class="session-top">
+      <div class="session-progress">
+        <span class="small muted" id="session-count">1 of 6</span>
+        <div class="bar session-bar" aria-hidden="true"><span id="session-bar"></span></div>
+      </div>
+      <button class="ghost small" id="end-btn" type="button">End session</button>
+    </div>
+
+    <p class="eyebrow" id="session-topic">ORDERING</p>
+
+    <div class="card" id="meet-block" hidden>
+      <p class="kana big-kana" id="meet-kana"></p>
+      <p class="romaji" id="meet-romaji"></p>
+      <p class="meaning" id="meet-en"></p>
+      <p class="tip" id="meet-tip"></p>
+      <div class="row">
+        <button class="secondary" id="hear-btn" type="button">Hear it</button>
+        <button class="ghost" id="hear-slow-btn" type="button">Play slowly</button>
+      </div>
+      <button class="primary wide" id="say-btn" type="button">Now say it</button>
+      <p class="small muted">Say it out loud before you press. Quietly is fine; silently is not.</p>
+    </div>
+
+    <div class="card prompt-card" id="produce-block" hidden>
+      <p class="prompt" id="prompt-en"></p>
+      <p class="timer" id="timer" aria-live="off">0.0s</p>
+      <div class="row">
+        <button class="primary" id="said-btn" type="button">I said it</button>
+        <button class="secondary" id="mic-btn" type="button">Check my voice</button>
+      </div>
+      <div class="row">
+        <button class="ghost" id="reveal-btn" type="button">Show me the answer</button>
+        <button class="ghost" id="misheard-btn" type="button">The mic misheard me</button>
+      </div>
+      <p class="small muted">The clock starts when the English appears. Speech checking works in Chrome and Edge; everywhere else, “I said it” is the honest signal.</p>
+    </div>
+
+    <div class="card" id="recognition-block" hidden>
+      <p class="meaning" id="heard-text"></p>
+      <div class="row">
+        <button class="secondary" id="heard-right-btn" type="button">That was me — it was right</button>
+        <button class="ghost" id="heard-wrong-btn" type="button">That was not me</button>
+        <button class="ghost" id="heard-misheard-btn" type="button">It misheard me</button>
+      </div>
+    </div>
+
+    <div class="card" id="feedback-block" hidden>
+      <h2 id="feedback-title">Said.</h2>
+      <p class="feedback-time" id="feedback-time"></p>
+      <p class="meaning" id="feedback-quality"></p>
+      <p class="kana" id="feedback-kana"></p>
+      <p class="romaji" id="feedback-romaji"></p>
+      <p class="small muted" id="feedback-note"></p>
+      <div class="row">
+        <button class="secondary" id="feedback-hear-btn" type="button">Hear it again</button>
+        <button class="primary" id="feedback-next-btn" type="button">Next phrase</button>
+      </div>
+    </div>
+
+    <div class="card" id="remediate-block" hidden>
+      <h2>Let's rebuild it.</h2>
+      <p class="meaning">This one returns tomorrow. Hear each piece, then say the whole phrase again. The retry is practice, not a reprieve from the schedule.</p>
+      <p class="kana" id="remediate-kana"></p>
+      <p class="romaji" id="remediate-romaji"></p>
+      <div class="chunk-list" id="chunk-list"></div>
+      <div class="row">
+        <button class="secondary" id="remediate-hear-btn" type="button">Hear the whole phrase</button>
+        <button class="primary" id="retry-btn" type="button">Try it again</button>
+      </div>
+      <button class="ghost" id="moveon-btn" type="button">Move on for now</button>
+    </div>
+  </section>
+
+  <!-- SUMMARY -->
+  <section class="view" id="view-summary" hidden>
+    <p class="eyebrow">SESSION COMPLETE</p>
+    <h1 id="summary-title">You said some phrases.</h1>
+    <div class="stats">
+      <div class="stat"><span class="stat-number" id="summary-produced">0</span><span class="stat-label">said this session</span></div>
+      <div class="stat"><span class="stat-number" id="summary-median">—</span><span class="stat-label">median response</span></div>
+      <div class="stat"><span class="stat-number" id="summary-due">0</span><span class="stat-label">due now</span></div>
+      <div class="stat"><span class="stat-number" id="summary-new">0</span><span class="stat-label">new waiting</span></div>
+    </div>
+    <ul class="summary-list" id="summary-list"></ul>
+    <p class="return-reason" id="summary-return"></p>
+    <div class="row">
+      <button class="primary" id="summary-again-btn" type="button">Start another session</button>
+      <button class="secondary" id="summary-progress-btn" type="button">See progress</button>
+    </div>
+  </section>
+
+  <!-- PROGRESS -->
+  <section class="view" id="view-progress" hidden>
+    <p class="eyebrow">YOUR RECORD</p>
+    <h1>What you can say now.</h1>
+    <div class="stats">
+      <div class="stat"><span class="stat-number" id="progress-known">0</span><span class="stat-label">phrases said</span></div>
+      <div class="stat"><span class="stat-number" id="progress-due">0</span><span class="stat-label">due now</span></div>
+      <div class="stat"><span class="stat-number" id="progress-streak">0</span><span class="stat-label">day streak</span></div>
+      <div class="stat"><span class="stat-number" id="progress-sessions">0</span><span class="stat-label">sessions</span></div>
+    </div>
+
+    <h2 class="section-title">Response time</h2>
+    <div class="trend" id="trend"></div>
+
+    <h2 class="section-title">Every phrase</h2>
+    <div class="progress-lessons" id="progress-lessons"></div>
+
+    <div class="row">
+      <button class="secondary" id="back-home-btn" type="button">Back to home</button>
+      <button class="ghost" id="progress-reset-btn" type="button">Reset progress</button>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <p>Zetto is built by Axion Ventures in Melbourne. The audio is your browser's Japanese voice, so quality varies by device. This page makes no network requests after it loads.</p>
+</footer>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>

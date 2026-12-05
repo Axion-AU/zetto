@@ -1,0 +1,35 @@
+// Build the static product into dist/ for GitHub Pages. The app has no
+// dependencies and no bundling step, so this is a copy with a guard rail.
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const source = join(root, 'product');
+const dist = join(root, 'dist');
+
+const required = ['index.html', 'app.js', 'engine.js', 'curriculum.js', 'styles.css'];
+for (const file of required) {
+  if (!existsSync(join(source, file))) {
+    console.error(`build: missing product/${file}`);
+    process.exit(1);
+  }
+}
+
+rmSync(dist, { recursive: true, force: true });
+mkdirSync(dist, { recursive: true });
+
+// The app uses relative asset paths, so the same files work at / and /lesson/.
+cpSync(source, dist, { recursive: true });
+cpSync(source, join(dist, 'lesson'), { recursive: true });
+writeFileSync(join(dist, '.nojekyll'), '');
+writeFileSync(
+  join(dist, 'build.json'),
+  JSON.stringify({ product: 'zetto', builtAt: new Date().toISOString(), files: required }, null, 2) + '\n'
+);
+
+const listing = readdirSync(dist, { withFileTypes: true })
+  .map((entry) => (entry.isDirectory() ? entry.name + '/' : entry.name))
+  .sort();
+console.log(`build: wrote dist/ (${listing.join(', ')})`);
+console.log(`build: open http://localhost:8000/ after serving dist/`);
