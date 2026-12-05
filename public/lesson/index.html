@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zetto — a three-minute first lesson</title>
+<meta name="description" content="Try the Zetto method before you sign up: three phrases, a timed production drill, and no multiple choice. Speak Japanese out loud in the first thirty seconds.">
+<meta property="og:title" content="Zetto — a three-minute first lesson">
+<meta property="og:description" content="Listen, then produce. Three phrases and a timed drill. No tapping tiles.">
+<meta property="og:type" content="website">
+<style>
+  :root{
+    color-scheme: dark;
+    --bg:#0e1014; --panel:#161a21; --ink:#eceef2; --muted:#98a0ac;
+    --rule:#242a34; --accent:#e0533d; --good:#6fbf73;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.6 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:720px;margin:0 auto;padding:3rem 1.2rem 6rem}
+  h1{font-size:1.6rem;line-height:1.25;margin:0 0 .5rem;letter-spacing:-.01em}
+  .sub{color:var(--muted);margin:0 0 2.4rem}
+  .step{background:var(--panel);border:1px solid var(--rule);border-radius:10px;
+    padding:1.2rem 1.3rem;margin:0 0 1rem}
+  .step h2{font-size:.78rem;text-transform:uppercase;letter-spacing:.09em;
+    color:var(--muted);margin:0 0 .7rem;font-weight:600}
+  .jp{font-size:2rem;line-height:1.3;margin:0 0 .25rem}
+  .romaji{color:var(--muted);font-size:.92rem;margin:0 0 1rem}
+  .en{margin:0 0 1rem}
+  button{font:inherit;padding:.55rem .95rem;border-radius:8px;cursor:pointer;
+    border:1px solid var(--rule);background:#1e232c;color:var(--ink)}
+  button:hover{border-color:#39424f}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .row{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}
+  .hint{color:var(--muted);font-size:.85rem;margin:.8rem 0 0}
+  .reveal{margin:.9rem 0 0;padding:.8rem .9rem;border-left:2px solid var(--accent);
+    background:#12161c;color:var(--muted);display:none}
+  .reveal.on{display:block}
+  .timer{font-variant-numeric:tabular-nums;color:var(--accent)}
+  .done{color:var(--good)}
+  .final{border-color:#2e3742}
+  textarea,input[type=text]{width:100%;font:inherit;padding:.6rem .7rem;border-radius:8px;
+    border:1px solid var(--rule);background:#12161c;color:var(--ink)}
+  .footer{color:var(--muted);font-size:.86rem;margin-top:2.5rem;border-top:1px solid var(--rule);padding-top:1.2rem}
+  a{color:var(--accent)}
+  @media (max-width:520px){ .jp{font-size:1.7rem} .wrap{padding-top:2rem} }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>Three minutes. Say Japanese out loud.</h1>
+<p class="sub">No multiple choice, no tiles to tap. This is the loop Zetto runs: you hear something
+just above your level, then you produce it before you feel ready. Below is a shortened version you
+can do right now, with nothing to install.</p>
+
+<div class="step">
+  <h2>1 · Listen, then repeat</h2>
+  <p class="jp">すみません</p>
+  <p class="romaji">sumimasen — excuse me / sorry to bother you</p>
+  <p class="en">The phrase that opens almost every interaction in Japan: getting a server's
+  attention, asking a stranger for directions, flagging that you need help.</p>
+  <div class="row">
+    <button data-say="すみません">Hear it</button>
+    <button class="said" data-key="p1">I said it out loud</button>
+  </div>
+  <p class="hint">Say it before you press the second button. Quietly is fine; silently is not.</p>
+</div>
+
+<div class="step">
+  <h2>2 · Two more, same shape</h2>
+  <p class="jp">おすすめは何ですか</p>
+  <p class="romaji">osusume wa nan desu ka — what do you recommend?</p>
+  <div class="row">
+    <button data-say="おすすめは何ですか">Hear it</button>
+    <button class="said" data-key="p2">I said it out loud</button>
+  </div>
+  <p class="jp" style="margin-top:1.2rem">これをください</p>
+  <p class="romaji">kore o kudasai — this one, please</p>
+  <div class="row">
+    <button data-say="これをください">Hear it</button>
+    <button class="said" data-key="p3">I said it out loud</button>
+  </div>
+</div>
+
+<div class="step">
+  <h2>3 · The part that matters: produce under time</h2>
+  <p class="en">You will see the English. Say the Japanese out loud, then press stop. Your own
+  delay is the signal — this is the number Zetto actually tracks, because retrieval speed is what
+  collapses when you are standing at a counter with someone waiting.</p>
+  <div class="row">
+    <button class="primary" id="start">Start the drill</button>
+    <span class="timer" id="clock">0.0s</span>
+  </div>
+  <p class="en" id="prompt" style="margin-top:1rem;font-size:1.15rem"></p>
+  <div class="row"><button id="stop" disabled>I said it — stop the clock</button></div>
+  <div class="reveal" id="answer"></div>
+</div>
+
+<div class="step final">
+  <h2>4 · What you would be paying for</h2>
+  <p class="en">Three phrases is a demonstration, not a method. Zetto's actual loop listens to your
+  spoken answer, measures the gap, and moves the difficulty: faster answers escalate, slow ones get
+  a hint inside the conversation instead of a correction screen. There is no fixed curriculum —
+  what you can produce drives what comes next.</p>
+  <p class="en"><strong>Would you pay A$12 a month for that?</strong> One honest answer is worth more
+  to me than a sign-up.</p>
+  <div class="row">
+    <button class="primary" id="yes">Yes, I would</button>
+    <button id="no">Not for me</button>
+  </div>
+  <div class="reveal" id="reply"></div>
+</div>
+
+<p class="footer">
+  No account, no email capture, no tracking on this page — there is no analytics script in it at all,
+  so the only signal I get is the one you choose to send. Zetto is built by Axion Ventures in
+  Melbourne. The phrases above are real; the audio is your browser's Japanese voice, so quality
+  varies by device. If a voice is silent, your browser has no Japanese voice installed.
+</p>
+
+</div>
+<script>
+(function () {
+  var said = 0, total = 3;
+
+  function speak(text) {
+    try {
+      if (!('speechSynthesis' in window)) return;
+      speechSynthesis.cancel();
+      var u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ja-JP';
+      u.rate = 0.9;
+      speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-say]'), function (b) {
+    b.addEventListener('click', function () { speak(b.getAttribute('data-say')); });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('.said'), function (b) {
+    b.addEventListener('click', function () {
+      if (b.disabled) return;
+      b.disabled = true;
+      b.textContent = 'Said ✓';
+      b.classList.add('done');
+      said++;
+      if (said === total) document.getElementById('start').disabled = false;
+    });
+  });
+
+  var startBtn = document.getElementById('start');
+  var stopBtn = document.getElementById('stop');
+  var clock = document.getElementById('clock');
+  var promptEl = document.getElementById('prompt');
+  var answer = document.getElementById('answer');
+  var t0 = 0, tick = null;
+
+  var drill = { en: 'Excuse me — what do you recommend?', jp: 'すみません、おすすめは何ですか' };
+
+  startBtn.disabled = true;
+  startBtn.addEventListener('click', function () {
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    answer.classList.remove('on');
+    promptEl.textContent = drill.en;
+    t0 = performance.now();
+    tick = setInterval(function () {
+      clock.textContent = ((performance.now() - t0) / 1000).toFixed(1) + 's';
+    }, 100);
+  });
+
+  stopBtn.addEventListener('click', function () {
+    clearInterval(tick);
+    var secs = ((performance.now() - t0) / 1000).toFixed(1);
+    clock.textContent = secs + 's';
+    stopBtn.disabled = true;
+    answer.innerHTML = '<strong style="color:var(--ink)">' + drill.jp + '</strong><br>' +
+      'You took ' + secs + 's. Under about three seconds is automatic; over eight means the phrase ' +
+      'is still being assembled rather than retrieved. Zetto would push and re-test this one before ' +
+      'moving on.';
+    answer.classList.add('on');
+    speak(drill.jp);
+  });
+
+  function reply(text) {
+    var box = document.getElementById('reply');
+    box.innerHTML = text;
+    box.classList.add('on');
+  }
+
+  document.getElementById('yes').addEventListener('click', function () {
+    reply('Then say so in your own words and I will add you to the list of people who get the next ' +
+      'build: <a href="mailto:hello@axionventures.com.au?subject=Zetto%20-%20yes%20at%20A%2412%2Fmonth' +
+      '&body=Yes%20at%20A%2412%2Fmonth.%20What%20I%20would%20want%20from%20it%3A%20">' +
+      'hello@axionventures.com.au</a>. No payment is taken and no card is asked for.');
+  });
+
+  document.getElementById('no').addEventListener('click', function () {
+    reply('Fair enough, and useful. If you tell me what would have to be true instead — a free ' +
+      'month, a different skill, a different price — that is <a href="mailto:hello@axionventures.com.au' +
+      '?subject=Zetto%20-%20why%20not&body=What%20would%20have%20to%20be%20true%3A%20">one line ' +
+      'in an email</a> and I will read it.');
+  });
+})();
+</script>
+</body>
+</html>
