@@ -4,6 +4,7 @@
 // event sequence required by the activation slice.
 //
 //   node scripts/e2e.mjs                 # against a local dist/ build
+//   node scripts/e2e.mjs --no-recognition  # manual session with recognition absent
 //   node scripts/e2e.mjs --url https://axion-au.github.io/zetto/
 //
 // The local run uses ?analytics=verify so the collector accepts a localhost
@@ -22,6 +23,7 @@ const args = process.argv.slice(2);
 const urlArgIndex = args.indexOf('--url');
 const targetUrl = urlArgIndex >= 0 ? args[urlArgIndex + 1] : null;
 const speechMode = args.includes('--speech');
+const noRecognition = args.includes('--no-recognition');
 
 function findChrome() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
@@ -170,7 +172,9 @@ async function main() {
     for (const [key, value] of new URLSearchParams(query)) parsed.searchParams.set(key, value);
     return parsed.href;
   };
-  const base = live
+  const base = noRecognition
+    ? withQuery(targetUrl || localBase, 'analytics=off')
+    : live
     ? withQuery(targetUrl, 'utm_content=e2e-acceptance')
     : `${localBase}/?analytics=verify`;
   const lessonUrl = live
@@ -209,7 +213,7 @@ async function main() {
     // The live loader deliberately ignores automated browsers. For the live
     // acceptance run, present a normal browser identity so the production
     // funnel is exercised end to end. Local runs use ?analytics=verify instead.
-    if (live) {
+    if (live && !noRecognition) {
       await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
         source: "Object.defineProperty(navigator, 'webdriver', { get: () => false });",
       });
@@ -281,11 +285,22 @@ async function main() {
       });
     }
 
+    if (noRecognition) {
+      await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: 'window.SpeechRecognition = undefined; window.webkitSpeechRecognition = undefined;',
+      });
+    }
+
     const navStarted = Date.now();
     await cdp.send('Page.navigate', { url: base });
     await waitFor("document.readyState === 'complete'");
     await waitFor("!!document.getElementById('start-btn')");
-    await waitForAnalytics();
+    if (noRecognition) {
+      assert(await evaluate("window.zettoAnalytics.excludedReason === 'opted-out-query'"), 'analytics opt-out did not apply');
+      assert(await evaluate("document.querySelector('footer a[href=\"./privacy.html\"]') !== null"), 'app privacy link missing');
+    } else {
+      await waitForAnalytics();
+    }
 
     // Stranger path: no account, no email. One click builds an adaptive
     // session of comprehension, production, generalisation and transfer tasks.
@@ -299,6 +314,7 @@ async function main() {
 
     const visible = (id) => evaluate(`!document.getElementById(${JSON.stringify(id)}).hidden`);
     let answered = 0;
+    let manualAnswers = 0;
     let wrongDone = false;
     let wrongExpected = '';
     let sawMismatch = false;
@@ -342,7 +358,11 @@ async function main() {
           }
         } else {
           await sleep(40);
+          if (noRecognition) {
+            assert(await evaluate("document.getElementById('speech-status').textContent.includes('does not offer speech recognition')"), 'missing explanation when recognition is unavailable');
+          }
           await click('said-btn');
+          manualAnswers += 1;
         }
         answered += 1;
         await waitFor("!document.getElementById('feedback-block').hidden || !document.getElementById('view-summary').hidden");
@@ -361,6 +381,13 @@ async function main() {
     await waitFor("!document.getElementById('view-summary').hidden");
     const produced = await evaluate("document.getElementById('summary-produced').textContent");
     assert(answered >= 6, `expected six answered skills, got ${answered}`);
+
+    if (noRecognition) {
+      assert(manualAnswers > 0, 'no speaking exercise was completed manually');
+      assert(Number(produced) >= 6, `expected six produced skills, got ${produced}`);
+      console.log(`e2e: PASS without recognition (manual answers=${manualAnswers}, produced=${produced})`);
+      return;
+    }
 
     // Return visit: make the stored last-seen date yesterday, then reload.
     await evaluate(

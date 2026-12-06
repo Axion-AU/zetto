@@ -529,7 +529,7 @@ function renderSpeechStatus() {
     note.textContent = 'Speech check could not hear you. Use the buttons below.';
   else if (hasRecognition())
     note.textContent = 'Speech check runs automatically. You can also answer with the buttons.';
-  else note.textContent = 'Speech check is not available here. Use the buttons.';
+  else note.textContent = 'This browser does not offer speech recognition. Use the buttons to continue.';
 }
 
 function renderProduce(task) {
