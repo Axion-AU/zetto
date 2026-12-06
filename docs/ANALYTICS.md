@@ -65,8 +65,11 @@ none of the events below; it is intentionally excluded from measurement.
 
 ## Privacy controls
 
-- Opt out with `?analytics=off` on any page; the choice is remembered in
-  `localStorage` (`zetto.analytics.exclude`). `?analytics=on` undoes it.
+- Opt out with `?analytics=off` on a page that loads `analytics.js`, such as
+  `/lesson/`; the choice is remembered in `localStorage`
+  (`zetto.analytics.exclude`). `?analytics=on` undoes it. `/hiragana/` loads no
+  analytics, so the parameter has no effect there and is not carried to
+  `/lesson/`.
 - Do Not Track and Global Privacy Control disable collection before the
   collector script is requested.
 - The collector script is not requested at all when collection is disabled.
