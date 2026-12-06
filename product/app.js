@@ -1,9 +1,5 @@
 import { curriculum, lessons, phraseById } from './curriculum.js';
-import {
-  ACTIVATION,
-  responseBucket,
-  visitUpdate,
-} from './activation.js';
+import { snapshotRecord, stepCompleteEvent } from './activation.js';
 import {
   BOX_DAYS,
   DAY_MS,
@@ -46,36 +42,9 @@ function trackEvent(name, props) {
   ANALYTICS.track(name, Object.assign({}, ANALYTICS.utm, props || {}));
 }
 
-// Return is inferred from a local calendar day, not a server identity. Storage
-// can be blocked, in which case the visit is simply not counted as a return.
-function markVisit() {
-  try {
-    const raw = localStorage.getItem(ACTIVATION.visitKey);
-    const previous = raw ? JSON.parse(raw) : null;
-    const decision = visitUpdate(previous, Date.now());
-    localStorage.setItem(ACTIVATION.visitKey, JSON.stringify(decision.next));
-    if (decision.isReturn) {
-      trackEvent('return_visit', {
-        days_since_last_visit: decision.dayGap,
-        visit_number: decision.next.visits,
-      });
-    }
-  } catch {
-    // No storage, no inferred return. The lesson still runs.
-  }
-}
-
 function trackStepComplete(card, result, before) {
   const after = state.phrases[card.id] || null;
-  trackEvent('step_complete', {
-    lesson: card.lesson,
-    phrase: card.id,
-    outcome: result.outcome,
-    ms_bucket: responseBucket(result.ms, FAST_MS, SLOW_MS),
-    phase: before && before.seen > 0 ? 'review' : 'new',
-    box_before: before ? before.box : 0,
-    box_after: after ? after.box : 0,
-  });
+  trackEvent('step_complete', stepCompleteEvent(card, result, before, after, FAST_MS, SLOW_MS));
 }
 
 let state = loadState();
@@ -455,7 +424,7 @@ function onSaid() {
   cancelRecognition();
   const ms = takeMs();
   const now = Date.now();
-  const before = state.phrases[card.id] || null;
+  const before = snapshotRecord(state.phrases[card.id]);
   let result;
   if (retrying) {
     applyPractice(state, card.id, ms, now);
@@ -479,7 +448,7 @@ function onReveal() {
   cancelRecognition();
   const ms = takeMs();
   const now = Date.now();
-  const before = state.phrases[card.id] || null;
+  const before = snapshotRecord(state.phrases[card.id]);
   applyMiss(state, card.id, ms, now);
   const result = { id: card.id, outcome: 'miss', ms: Math.round(ms), at: now };
   active.lastResult = result;
@@ -497,7 +466,7 @@ function onMisheard() {
   cancelRecognition();
   const ms = takeMs();
   const now = Date.now();
-  const before = state.phrases[card.id] || null;
+  const before = snapshotRecord(state.phrases[card.id]);
   applyHold(state, card.id, ms, now);
   const result = { id: card.id, outcome: 'hold', ms: Math.round(ms), at: now };
   active.lastResult = result;
@@ -875,13 +844,13 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
     wire();
     setView('home');
-    markVisit();
+    if (typeof ANALYTICS.markVisit === 'function') ANALYTICS.markVisit();
     trackEvent('app_view', { product: 'zetto' });
   });
 } else {
   wire();
   setView('home');
-  markVisit();
+  if (typeof ANALYTICS.markVisit === 'function') ANALYTICS.markVisit();
   trackEvent('app_view', { product: 'zetto' });
 }
 

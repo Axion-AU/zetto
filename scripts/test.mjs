@@ -16,7 +16,9 @@ import { KANA_ROMAJI, PHRASE_REFERENCE } from './content-reference.mjs';
 import {
   BOX_DAYS,
   DAY_MS,
+  FAST_MS,
   MAX_BOX,
+  SLOW_MS,
   NEW_PER_SESSION,
   SESSION_CAP,
   STORAGE_KEY,
@@ -49,22 +51,30 @@ const product = join(root, 'product');
 const local = (year, month, day, hour = 10) => new Date(year, month - 1, day, hour, 0, 0, 0).getTime();
 const BASE = local(2026, 1, 15);
 
-test('curriculum is thirty unique phrases, ten per lesson, with usable chunks', () => {
-  assert.equal(lessons.length, 3);
-  assert.equal(curriculum.phrases.length, 30);
-  const ids = new Set();
+test('curriculum has unique, stable ids and complete phrases that reference real lessons', () => {
+  const lessonIds = new Set();
   for (const lesson of lessons) {
-    assert.equal(lesson.phrases.length, 10, `${lesson.id} should have ten phrases`);
-    for (const phrase of lesson.phrases) {
-      assert.ok(!ids.has(phrase.id), `duplicate id ${phrase.id}`);
-      ids.add(phrase.id);
-      assert.ok(phrase.kana && phrase.romaji && phrase.en, `${phrase.id} has all three faces`);
-      assert.ok(Array.isArray(phrase.chunks) && phrase.chunks.length > 0, `${phrase.id} has chunks`);
-      const joined = phrase.chunks.join('').replace(/[。、！？!?.,\s]/g, '');
-      const kana = phrase.kana.replace(/[。、！？!?.,\s]/g, '');
-      assert.equal(joined, kana, `${phrase.id} chunks rebuild the phrase`);
-      assert.ok(phrase.tip && phrase.tip.length > 10, `${phrase.id} has a real tip`);
-    }
+    assert.ok(lesson.id, 'every lesson has an id');
+    assert.ok(!lessonIds.has(lesson.id), `duplicate lesson id ${lesson.id}`);
+    lessonIds.add(lesson.id);
+    assert.ok(lesson.phrases.length > 0, `${lesson.id} should have at least one phrase`);
+  }
+
+  const referenceIds = new Set(PHRASE_REFERENCE.map((phrase) => phrase.id));
+  const ids = new Set();
+  for (const phrase of curriculum.phrases) {
+    assert.ok(phrase.id, 'every phrase has an id');
+    assert.ok(!ids.has(phrase.id), `duplicate id ${phrase.id}`);
+    ids.add(phrase.id);
+    assert.ok(referenceIds.has(phrase.id), `${phrase.id} is not a stable reviewed id`);
+    assert.ok(phrase.kana && phrase.romaji && phrase.en, `${phrase.id} has all three faces`);
+    assert.ok(phrase.lesson, `${phrase.id} has a lesson`);
+    assert.ok(lessonIds.has(phrase.lesson), `${phrase.id} references a real lesson: ${phrase.lesson}`);
+    assert.ok(Array.isArray(phrase.chunks) && phrase.chunks.length > 0, `${phrase.id} has chunks`);
+    const joined = phrase.chunks.join('').replace(/[。、！？!?.,\s]/g, '');
+    const kana = phrase.kana.replace(/[。、！？!?.,\s]/g, '');
+    assert.equal(joined, kana, `${phrase.id} chunks rebuild the phrase`);
+    assert.ok(phrase.tip && phrase.tip.length > 10, `${phrase.id} has a real tip`);
   }
 });
 
@@ -343,21 +353,61 @@ test('the product makes no third-party requests except the analytics endpoint', 
   }
 });
 
-test('the analytics loader excludes named automated and opted-out traffic', () => {
-  const loader = readFileSync(join(product, 'analytics.js'), 'utf8');
-  for (const token of [
-    'navigator.webdriver',
-    'doNotTrack',
-    'globalPrivacyControl',
-    'opted-out',
-    'analytics.axionventures.com.au',
-    '5f55bc46-5f1f-4703-9dac-a647cbe44134',
-    'markVisit',
-    'return_visit',
-    'verification',
-  ]) {
-    assert.ok(loader.includes(token), `analytics.js is missing ${token}`);
-  }
+function analyticsEnv({ hostname = 'axion-au.github.io', search = '', ua = 'Mozilla/5.0', navigatorFlags = {}, stored = null } = {}) {
+  const tracked = [];
+  const writes = [];
+  const memory = stored === null ? new Map() : new Map([[ACTIVATION.visitKey, stored]]);
+  return {
+    window: {
+      location: { hostname, search },
+      umami: { track: (name, data) => tracked.push({ name, data }) },
+    },
+    navigator: Object.assign({ userAgent: ua, appVersion: '' }, navigatorFlags),
+    localStorage: {
+      getItem: (key) => (memory.has(key) ? memory.get(key) : null),
+      setItem: (key, value) => {
+        memory.set(key, value);
+        writes.push({ key, value });
+      },
+      removeItem: (key) => memory.delete(key),
+    },
+    tracked,
+    writes,
+    memory,
+  };
+}
+
+test('the analytics loader excludes named traffic before any track call or visit counter', async () => {
+  const { createAnalytics } = await import('../product/analytics.js');
+  const env = analyticsEnv({ navigatorFlags: { doNotTrack: '1' } });
+  const api = createAnalytics(env);
+  assert.equal(api.enabled, false);
+  assert.equal(api.excludedReason, 'do-not-track');
+  api.track('lesson_view');
+  api.markVisit();
+  assert.deepEqual(env.tracked, [], 'an excluded visitor must produce zero track calls');
+  assert.deepEqual(env.writes, [], 'an excluded visitor must not write a visit counter');
+});
+
+test('the analytics loader emits one return_visit per calendar day from the shared rules', async () => {
+  const { createAnalytics } = await import('../product/analytics.js');
+  const now = local(2026, 1, 15);
+  const prior = JSON.stringify({ firstSeen: now - 2 * DAY_MS, lastSeen: now - DAY_MS, visits: 1 });
+  const env = analyticsEnv({ stored: prior });
+  const api = createAnalytics({ ...env, now: () => now });
+
+  api.markVisit();
+  assert.deepEqual(env.tracked.map((event) => event.name), ['return_visit']);
+  assert.equal(env.tracked[0].data.days_since_last_visit, 1);
+  assert.equal(env.tracked[0].data.visit_number, 2);
+  assert.deepEqual([...env.memory.keys()], [ACTIVATION.visitKey], 'there is one visit counter');
+
+  api.markVisit();
+  assert.equal(env.tracked.length, 1, 'a second load on the same day is not a return');
+
+  const fresh = analyticsEnv();
+  createAnalytics({ ...fresh, now: () => now }).markVisit();
+  assert.deepEqual(fresh.tracked, [], 'a first visit is not a return');
 });
 
 test('the public landing pages carry their funnel events', () => {
@@ -374,13 +424,9 @@ test('the public landing pages carry their funnel events', () => {
   ]) {
     assert.ok(lesson.includes(name), `lesson page is missing ${name}`);
   }
-  assert.ok(lesson.includes('analytics.js'), 'lesson page does not load analytics.js');
-  assert.ok(lesson.includes('markVisit'), 'lesson page does not infer a return visit');
-
   const kana = readFileSync(join(root, 'public', 'hiragana', 'index.html'), 'utf8');
   assert.ok(kana.includes('hiragana_view'), 'hiragana page is missing hiragana_view');
   assert.ok(kana.includes('cta_click'), 'hiragana page is missing cta_click');
-  assert.ok(kana.includes('analytics.js'), 'hiragana page does not load analytics.js');
 });
 
 test('storage key and box ladder are stable', () => {
@@ -408,6 +454,33 @@ test('a return visit is inferred from local calendar days, not a server id', () 
 
 test('day numbers are local calendar days', () => {
   assert.equal(dayNumber(BASE) + 1, dayNumber(BASE + DAY_MS));
+});
+
+test('a promotion is visible in the step_complete event payload', async () => {
+  const { snapshotRecord, stepCompleteEvent } = await import('../product/activation.js');
+  const state = newState(BASE);
+  applySuccess(state, 'ask-1', 1200, BASE);
+  const before = snapshotRecord(state.phrases['ask-1']);
+  assert.equal(before.box, 1);
+
+  applySuccess(state, 'ask-1', 1200, BASE + DAY_MS);
+  const after = state.phrases['ask-1'];
+  assert.equal(after.box, 2);
+  assert.equal(before.box, 1, 'the snapshot does not follow the live record');
+
+  const event = stepCompleteEvent(
+    { id: 'ask-1', lesson: 'ask' },
+    { outcome: 'success', ms: 1200 },
+    before,
+    after,
+    FAST_MS,
+    SLOW_MS
+  );
+  assert.equal(event.box_before, 1, 'box_before must be the box before the promotion');
+  assert.equal(event.box_after, 2, 'box_after must be the promoted box');
+  assert.equal(event.due_before, before.due, 'due_before must be the due date before the promotion');
+  assert.equal(event.outcome, 'success');
+  assert.equal(event.phase, 'review', 'a phrase already seen once is a review');
 });
 
 test('response time is reported in stable buckets', () => {

@@ -23,7 +23,7 @@ enumerated properties.
 | `lesson_view` | `/lesson/` | The three-minute lesson rendered. | Measured |
 | `hiragana_view` | `/hiragana/` | The hiragana landing page rendered. | Measured |
 | `lesson_start` | `/`, `/lesson/` | A practice session or drill started. On `/` the `mode` says mixed or focused; on `/lesson/` the `trigger` says said-it or drill. | Measured |
-| `step_complete` | `/`, `/lesson/` | One practice step finished. On `/` it carries `phrase`, `outcome`, `ms_bucket`, `phase`, `box_before`, `box_after`. On `/lesson/` it carries `step`, `phrase`/`drill`, `index`/`elapsed_s`. | Measured |
+| `step_complete` | `/`, `/lesson/` | One practice step finished. On `/` it carries `phrase`, `outcome`, `ms_bucket`, `phase`, `box_before`, `box_after`, `due_before` (all before/after fields read from the record captured before the engine updated it). On `/lesson/` it carries `step`, `phrase`/`drill`, `index`/`elapsed_s`. | Measured |
 | `lesson_complete` | `/`, `/lesson/` | The session or drill reached its end. Carries `produced`, `phrases`, `median_bucket` or `elapsed_s`. | Measured |
 | `return_visit` | `/`, `/lesson/`, `/hiragana/` | This browser loaded a page on a later local calendar day. Carries `days_since_last_visit` and `visit_number`. | Inferred |
 | `price_answer` | `/lesson/` | The answer to "Would you pay A$12 a month?". Carries `answer` (`yes` or `no`) and `price_aud`. | Measured (stated intent) |
@@ -48,8 +48,11 @@ enumerated properties.
 
 - **Return visit.** Zetto has no account and no server identity. A return is
   inferred only from `localStorage` (`zetto.analytics.visit.v1`) when the local
-  calendar day changes. Clearing site data, a different browser or a different
-  device all erase the inference, so the rate is a floor, not a census.
+  calendar day changes. The loader is the only writer of that key and applies
+  the tested `visitUpdate` rule in `product/activation.js`, so the lesson page
+  and the app produce the same event from one counter. Clearing site data, a
+  different browser or a different device all erase the inference, so the rate
+  is a floor, not a census.
 - **Learning outcome.** `step_complete` records whether the learner said the
   phrase and how fast, and `box_after` records the spaced-repetition interval
   that followed. That is a behavioural proxy for learning, not a test score.
