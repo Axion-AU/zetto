@@ -33,7 +33,9 @@ import {
   finishSession,
   formatMs,
   lessonProgress,
+  MAX_SESSIONS,
   median,
+  migrateState,
   newIds,
   newState,
   pushResult,
@@ -632,4 +634,46 @@ test('a delayed callback for a changed card is discarded without state mutation'
   delayedResult({ results: [[{ transcript: phrase.kana }]] });
   const after = window.Zetto.getState();
   assert.deepEqual(after.phrases, before.phrases, 'stale callback must not record anything');
+});
+
+/* ----------------------------- AXI-115 persisted-record coverage ----------------------------- */
+
+test('a fractional box is rejected on load instead of being coerced', () => {
+  const raw = {
+    version: 1,
+    createdAt: BASE,
+    phrases: {
+      'ask-1': { box: 1.5, due: null, seen: 1, correct: 1, bestMs: null, lastMs: null, lastSeen: BASE },
+      'ask-2': { box: 2, due: null, seen: 2, correct: 2, bestMs: 1200, lastMs: 1200, lastSeen: BASE },
+    },
+    sessions: [],
+    streak: { count: 0, last: null },
+    active: null,
+  };
+  const clean = validateState(raw, curriculum);
+  assert.equal(clean.phrases['ask-1'], undefined, 'fractional box row is dropped');
+  assert.equal(clean.phrases['ask-2'].box, 2, 'a sound row survives');
+});
+
+test('a versionless record migrates and an unknown version is not guessed at', () => {
+  const legacy = { phrases: {}, sessions: [], streak: { count: 0, last: null } };
+  assert.equal(migrateState(legacy).version, 1);
+  assert.equal(validateState(legacy, curriculum).version, 1);
+  assert.equal(migrateState({ version: 99, phrases: {} }), null);
+});
+
+test('session history is bounded and the newest sessions survive', () => {
+  const state = newState(BASE);
+  for (let index = 0; index < MAX_SESSIONS + 10; index += 1) {
+    state.sessions.push({ id: 'session-' + index, startedAt: BASE + index, endedAt: BASE + index, phraseIds: [], results: [], produced: 0, medianMs: null });
+  }
+  const clean = validateState(JSON.parse(JSON.stringify(state)), curriculum);
+  assert.equal(clean.sessions.length, MAX_SESSIONS);
+  assert.equal(clean.sessions[0].id, 'session-10', 'oldest sessions are dropped');
+  assert.equal(clean.sessions[clean.sessions.length - 1].id, 'session-' + (MAX_SESSIONS + 9));
+});
+
+test('a malformed top-level record starts fresh rather than half-loading', () => {
+  assert.deepEqual(validateState({ version: 1, phrases: [] }, curriculum).phrases, {});
+  assert.deepEqual(validateState('not an object', curriculum).phrases, {});
 });
