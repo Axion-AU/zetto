@@ -46,12 +46,12 @@
     <h2 class="section-title">What happens in the five minutes</h2>
     <ol class="steps">
       <li><strong>You hear it.</strong> A Japanese voice says the phrase. Play it as often as you want, normal or slow.</li>
-      <li><strong>You say it.</strong> The English meaning appears and the clock starts. You produce the Japanese out loud, not by tapping.</li>
-      <li><strong>You see the truth.</strong> Your time, what the browser heard, and the phrase. A different word opens the fix. Fast answers move forward; slow ones stay put; misses return tomorrow.</li>
+      <li><strong>You say it, or type it.</strong> The English meaning appears and the clock starts. Say the Japanese out loud, or choose "Type it instead" if you prefer to write it or your browser cannot listen.</li>
+      <li><strong>You see the truth.</strong> Your time, what the browser heard or what you typed, and the phrase. A different word opens the fix. Fast answers move forward; slow ones stay put; misses return tomorrow.</li>
     </ol>
 
     <div class="rule"></div>
-    <p class="small muted">Progress lives in this browser only. There is no account and no sync. This page uses privacy-friendly, cookie-free analytics (self-hosted Umami): it counts the visit and session events, sets no cookies, stores no raw IP and sends no personal data. It does not run for headless or automated browsers, when Do Not Track or Global Privacy Control is set, or when you opt out with <code>?analytics=off</code>. <button class="linkish" id="home-reset-btn" type="button">Reset this browser's progress</button>.</p>
+    <p class="small muted">Your progress stays in this browser only: no account, no sync. Our own cookie-free analytics counts visits and practice steps, sets no cookies, keeps no IP address and sends nothing you say or type, and it stays off if you opt out with <code>?analytics=off</code> or your browser sends Do Not Track or Global Privacy Control. The speaking check is done by your browser rather than by us, and your browser's company may send your audio away from your device to turn it into text; you can finish by typing the phrase instead. <a href="./privacy.html">Privacy and speech, explained</a>. <button class="linkish" id="home-reset-btn" type="button">Reset this browser's progress</button>.</p>
   </section>
 
   <!-- SESSION -->
@@ -76,7 +76,8 @@
         <button class="ghost" id="hear-slow-btn" type="button">Play slowly</button>
       </div>
       <button class="primary wide" id="say-btn" type="button">Now say it</button>
-      <p class="small muted">Say it out loud before you press. Quietly is fine; silently is not.</p>
+      <button class="ghost wide" id="type-instead-btn" type="button">Type it instead</button>
+      <p class="small muted">Say it out loud before you press, or choose "Type it instead". Quietly is fine; you do not have to use the microphone.</p>
     </div>
 
     <div class="card prompt-card" id="produce-block" hidden>
@@ -87,6 +88,13 @@
         <button class="ghost" id="reveal-btn" type="button">Show me the answer</button>
       </div>
       <button class="ghost" id="misheard-btn" type="button">The mic misheard me</button>
+      <button class="ghost" id="type-btn" type="button">Type it instead</button>
+      <div class="typed-row" id="typed-row" hidden>
+        <label class="sr-only" for="typed-input">Type the Japanese phrase, in kana or romaji</label>
+        <input id="typed-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type the phrase (kana or romaji)">
+        <button class="secondary" id="typed-check-btn" type="button">Check my typing</button>
+      </div>
+      <p class="small muted" id="typed-feedback" role="status" hidden></p>
       <p class="small muted" id="speech-status"></p>
     </div>
 

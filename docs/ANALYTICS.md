@@ -1,7 +1,9 @@
 # Zetto activation analytics
 
 This document records what the live Zetto pages measure, what is only inferred,
-and how to reproduce the acceptance run. It answers GitHub issue #21.
+and how to reproduce the acceptance run. It answers GitHub issue #21. Browser
+speech processing and the local/remote privacy boundary are recorded separately
+in [docs/PRIVACY.md](PRIVACY.md).
 
 ## Where the events go
 
@@ -82,7 +84,7 @@ It has no effect on the live origin.
 ## Reproduce the acceptance run
 
 ```bash
-npm test                                  # 31 deterministic tests, including content truth
+npm test                                  # 37 deterministic tests, including content truth
 node scripts/build.mjs
 node scripts/e2e.mjs                      # local dist, real headless Chrome
 CHROME_PATH=/path/to/chrome node scripts/e2e.mjs --url https://axion-au.github.io/zetto/

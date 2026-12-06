@@ -88,6 +88,8 @@ let lastHeard = null;
 let heardMs = null;
 let listening = false;
 let recognition = null;
+let typedMode = false;
+let typedMessage = '';
 let voicesLoaded = false;
 let jaVoice = null;
 
@@ -268,6 +270,7 @@ function beginSession() {
   lastHeard = null;
   heardMs = null;
   listening = false;
+  resetTyping();
   save();
   trackEvent('lesson_start', { mode: 'mixed' });
   setView('session');
@@ -287,6 +290,7 @@ function startFocusedSession(lessonId) {
   lastHeard = null;
   heardMs = null;
   listening = false;
+  resetTyping();
   save();
   trackEvent('lesson_start', { mode: 'lesson', lesson: lessonId });
   setView('session');
@@ -306,6 +310,7 @@ function renderSession() {
     setView('home');
     return;
   }
+  if ((active.step || 'meet') !== 'produce') resetTyping();
   if (active.index >= active.ids.length) {
     finishCurrent(true);
     return;
@@ -336,6 +341,8 @@ function renderSession() {
     $('produce-block').hidden = false;
     $('prompt-en').textContent = card.en;
     if (!timerId) startTimer();
+    $('typed-row').hidden = !typedMode;
+    renderTypedFeedback();
     renderSpeechStatus();
   } else if (step === 'recognition') {
     stopTimer();
@@ -380,28 +387,35 @@ function hasRecognition() {
 
 function renderSpeechStatus() {
   const note = $('speech-status');
-  if (listening) note.textContent = 'Listening… say the phrase now.';
+  if (listening) note.textContent = 'Listening… say the phrase now. You can also type it below.';
+  else if (typedMode)
+    note.textContent = 'Typing is on and the speaking check is paused. Type the phrase and press "Check my typing".';
   else if (lastHeard && lastHeard.check && lastHeard.check.status === 'unavailable')
-    note.textContent = 'Speech check could not hear you. Use the buttons below.';
+    note.textContent = 'Speech check could not hear you. Use the buttons below, or type the phrase.';
   else if (hasRecognition())
-    note.textContent = 'Speech check runs automatically. You can also answer with the buttons.';
-  else note.textContent = 'Speech check is not available here. Use the buttons.';
+    note.textContent = 'Speech check runs automatically. You can also type the phrase or answer with the buttons.';
+  else note.textContent = 'This browser does not offer speech recognition (for example, Firefox), so there is nothing to listen. The lesson still works: type the phrase below or use the buttons. No microphone is needed.';
 }
 
 function renderHeard(card) {
   const check = lastHeard && lastHeard.check;
+  const typed = lastHeard && lastHeard.source === 'typed';
+  $('heard-misheard-btn').textContent = typed ? 'I typed it wrong' : 'It misheard me';
+  const subject = typed ? 'You typed' : 'I heard';
   if (!check || check.status !== 'mismatch') {
     $('heard-text').textContent = lastHeard
-      ? `I heard: “${lastHeard.text}”.`
-      : 'The browser could not hear you. Use “I said it” instead.';
+      ? `${subject}: “${lastHeard.text}”.`
+      : typed
+        ? 'Type the phrase or use the buttons below.'
+        : 'The browser could not hear you. Use “I said it” instead.';
     $('heard-diff').textContent = '';
     return;
   }
-  $('heard-text').textContent = `I heard “${lastHeard.text}”. The phrase was “${card.kana}”.`;
+  $('heard-text').textContent = `${subject} “${lastHeard.text}”. The phrase was “${card.kana}”.`;
   const chunk = check.missing[0];
   $('heard-diff').textContent = chunk
     ? `The part that changed was “${chunk}”. That is a different phrase, not a timing issue.`
-    : 'That was a different phrase. Check the kana before you say it again.';
+    : 'That was a different phrase. Check the kana before you try it again.';
 }
 
 function onHear() {
@@ -444,6 +458,7 @@ function onSay() {
   heardMs = null;
   lastHeard = null;
   listening = false;
+  resetTyping();
   setStep('produce');
   autoListen();
 }
@@ -508,6 +523,71 @@ function onMisheard() {
   renderSession();
 }
 
+// The typed path uses the same text checker as speech, so it never touches the
+// recognition service. It is offered before speaking and stays available in
+// the produce step for learners who prefer to write or have no microphone.
+function resetTyping() {
+  typedMode = false;
+  typedMessage = '';
+  const row = $('typed-row');
+  if (row) row.hidden = true;
+  const note = $('typed-feedback');
+  if (note) {
+    note.hidden = true;
+    note.textContent = '';
+  }
+  const input = $('typed-input');
+  if (input) input.value = '';
+}
+
+function renderTypedFeedback() {
+  const note = $('typed-feedback');
+  if (!note) return;
+  if (!typedMessage) {
+    note.hidden = true;
+    note.textContent = '';
+    return;
+  }
+  note.hidden = false;
+  note.textContent = typedMessage;
+}
+
+function onTypeInstead() {
+  if (!activeCard()) return;
+  cancelRecognition();
+  listening = false;
+  heardMs = null;
+  lastHeard = null;
+  typedMode = true;
+  typedMessage = '';
+  if (state.active.step !== 'produce') setStep('produce');
+  else renderSession();
+  const input = $('typed-input');
+  if (input) input.focus();
+}
+
+function onTypedCheck() {
+  const card = activeCard();
+  const input = $('typed-input');
+  if (!card || !input) return;
+  const text = (input.value || '').trim();
+  const check = checkTranscript(text, card);
+  if (check.status === 'unavailable') {
+    typedMessage = 'Type the phrase in kana or romaji first, or use the buttons above.';
+    renderTypedFeedback();
+    return;
+  }
+  const ms = takeMs();
+  lastHeard = { text, check, source: 'typed' };
+  typedMessage = '';
+  if (check.status === 'match') {
+    heardMs = ms;
+    onSaid();
+  } else {
+    setStep('recognition');
+  }
+}
+
 function renderFeedback(result) {
   const card = result ? phraseById.get(result.id) : activeCard();
   if (!card) return;
@@ -556,6 +636,7 @@ function onRetry() {
   heardMs = null;
   lastHeard = null;
   listening = false;
+  resetTyping();
   state.active.step = 'produce';
   save();
   renderSession();
@@ -590,6 +671,7 @@ function finishCurrent(completed) {
   lastHeard = null;
   heardMs = null;
   listening = false;
+  resetTyping();
   save();
   trackEvent('lesson_complete', {
     completed: completed === true,
@@ -831,6 +913,15 @@ function wire() {
   $('hear-btn').addEventListener('click', onHear);
   $('hear-slow-btn').addEventListener('click', onHearSlow);
   $('say-btn').addEventListener('click', onSay);
+  $('type-instead-btn').addEventListener('click', onTypeInstead);
+  $('type-btn').addEventListener('click', onTypeInstead);
+  $('typed-check-btn').addEventListener('click', onTypedCheck);
+  $('typed-input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      onTypedCheck();
+    }
+  });
   $('said-btn').addEventListener('click', onSaid);
   $('reveal-btn').addEventListener('click', onReveal);
   $('misheard-btn').addEventListener('click', onMisheard);

@@ -292,6 +292,35 @@ test('the manual voice-check button is gone and the comparison surface exists', 
   assert.match(html, /id="heard-diff"/);
 });
 
+test('the lesson discloses browser speech processing and offers a non-voice path before speaking', () => {
+  const html = readFileSync(join(product, 'index.html'), 'utf8');
+  const app = readFileSync(join(product, 'app.js'), 'utf8');
+  const doc = readFileSync(join(root, 'docs', 'PRIVACY.md'), 'utf8');
+  const page = readFileSync(join(product, 'privacy.html'), 'utf8');
+
+  assert.ok(html.includes("your browser's company may send your audio away from your device"));
+  assert.ok(!html.includes('sends no personal data'), 'the old no-personal-data claim must be gone');
+  assert.ok(!/on-device|on device/i.test(html), 'the lesson must not claim on-device processing');
+  assert.ok(html.includes('href="./privacy.html"'), 'the lesson must link the privacy record');
+
+  for (const id of ['type-instead-btn', 'type-btn', 'typed-row', 'typed-input', 'typed-check-btn']) {
+    assert.ok(html.includes(`id="${id}"`), `missing non-voice element ${id}`);
+  }
+  const meetBlock = html.slice(html.indexOf('id="meet-block"'), html.indexOf('id="produce-block"'));
+  assert.ok(meetBlock.includes('id="type-instead-btn"'), 'typing must be offered before the learner is asked to speak');
+
+  assert.ok(app.includes('function onTypeInstead()'));
+  assert.ok(app.includes('function onTypedCheck()'));
+  assert.ok(app.includes('checkTranscript(text, card)'), 'typed answers use the local checker');
+  assert.ok(app.includes('does not offer speech recognition'), 'the unavailable-browser case must be explained');
+  assert.ok(!app.includes('processLocally'), 'Zetto must not claim to request on-device recognition');
+
+  assert.ok(doc.includes('What could not be established'));
+  assert.ok(doc.includes('GOOGLE_OWNED_SERVICE'));
+  assert.ok(doc.includes('WWDC24 session 10065'));
+  assert.ok(page.includes('You never have to speak'));
+});
+
 test('stored state is validated against the curriculum', () => {
   const state = newState(BASE);
   applySuccess(state, 'ask-1', 1500, BASE);
