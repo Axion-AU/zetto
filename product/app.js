@@ -79,6 +79,8 @@ let lastSession = null;
 let lastHeard = null;
 let lastAnswer = null;
 let heardMs = null;
+let attemptSeq = 0;
+let activeAttempt = null;
 let listening = false;
 let recognition = null;
 let voicesLoaded = false;
@@ -135,6 +137,7 @@ function save() {
 }
 
 function setView(next) {
+  if (view === 'session' && next !== 'session') cancelRecognition();
   view = next;
   for (const section of document.querySelectorAll('.view')) {
     section.hidden = section.id !== 'view-' + next;
@@ -441,14 +444,13 @@ function stopTimer() {
   return timerStart ? performance.now() - timerStart : 0;
 }
 
+// Only a result that actually carried audio is a measurement. A failed,
+// cancelled or unavailable attempt yields null rather than a stopped clock.
 function takeMs() {
-  const elapsed = stopTimer();
-  if (heardMs != null) {
-    const value = heardMs;
-    heardMs = null;
-    return value;
-  }
-  return elapsed;
+  stopTimer();
+  const value = heardMs;
+  heardMs = null;
+  return value;
 }
 
 function setPhase(next) {
@@ -468,7 +470,7 @@ function applyOutcome(outcome, task, ms, now) {
     kind: task.kind,
     competency: task.competency,
     outcome,
-    ms: Math.round(ms),
+    ms: ms == null ? null : Math.round(ms),
     at: now,
   };
 }
@@ -502,8 +504,8 @@ function renderChoose(task) {
 
 function onChoose(index, task) {
   if (!state.active) return;
-  cancelRecognition();
   const ms = takeMs();
+  cancelRecognition();
   const now = Date.now();
   const check = checkComprehension(index, task);
   const outcome = check.correct ? (retrying ? 'fixed' : 'success') : 'miss';
@@ -622,6 +624,13 @@ function renderRemediate(task) {
 }
 
 function cancelRecognition() {
+  attemptSeq += 1;
+  activeAttempt = null;
+  heardMs = null;
+  if (timerId) {
+    clearInterval(timerId);
+    timerId = null;
+  }
   if (!recognition) return;
   const current = recognition;
   recognition = null;
@@ -646,27 +655,38 @@ function autoListen() {
     current.lang = 'ja-JP';
     current.interimResults = false;
     current.maxAlternatives = 1;
+    const attempt = { id: task.key, seq: ++attemptSeq };
+    activeAttempt = attempt;
     let settled = false;
     const clear = () => {
       if (recognition === current) recognition = null;
+      activeAttempt = null;
       listening = false;
     };
+    const isCurrent = () =>
+      activeAttempt === attempt &&
+      state.active != null &&
+      view === 'session' &&
+      currentTask(state) != null &&
+      currentTask(state).key === attempt.id;
     current.onresult = (event) => {
-      if (settled) return;
+      if (settled || !isCurrent()) return;
       settled = true;
       const text = event.results[0][0].transcript || '';
       heardMs = stopTimer();
       const check = checkProduction(text, task);
       lastHeard = { text, check };
       clear();
-      if (check.status === 'match') onSaid();
-      else if (check.status === 'mismatch') setPhase('recognition');
+      if (check.status === 'match') {
+        const ms = takeMs();
+        recordSaid(task, ms);
+      } else if (check.status === 'mismatch') setPhase('recognition');
       else renderSession();
     };
     current.onerror = () => {
-      if (settled) return;
+      if (settled || !isCurrent()) return;
       settled = true;
-      heardMs = stopTimer();
+      heardMs = null;
       lastHeard = { text: '', check: { status: 'unavailable' } };
       clear();
       renderSession();
@@ -693,29 +713,34 @@ function onMeetNext() {
     setPhase('choose');
     return;
   }
+  cancelRecognition();
   lastHeard = null;
-  heardMs = null;
-  listening = false;
   setPhase('produce');
   autoListen();
 }
 
-function onSaid() {
-  const task = currentTask(state);
-  if (!task || !state.active) return;
-  cancelRecognition();
-  const ms = takeMs();
+// The task is passed in so a delayed recognition callback cannot credit a
+// different task from the one whose audio it was judging.
+function recordSaid(task, ms) {
   const now = Date.now();
   const outcome = retrying ? 'fixed' : 'success';
   retrying = false;
   setResult(applyOutcome(outcome, task, ms, now), 'feedback');
 }
 
+function onSaid() {
+  const task = currentTask(state);
+  if (!task || !state.active) return;
+  const ms = takeMs();
+  cancelRecognition();
+  recordSaid(task, ms);
+}
+
 function onReveal() {
   const task = currentTask(state);
   if (!task) return;
-  cancelRecognition();
   const ms = takeMs();
+  cancelRecognition();
   retrying = false;
   setResult(applyOutcome('miss', task, ms, Date.now()), 'remediate');
 }
@@ -723,8 +748,8 @@ function onReveal() {
 function onMisheard() {
   const task = currentTask(state);
   if (!task) return;
-  cancelRecognition();
   const ms = takeMs();
+  cancelRecognition();
   retrying = false;
   lastHeard = null;
   setResult(applyOutcome('hold', task, ms, Date.now()), 'feedback');
@@ -732,11 +757,10 @@ function onMisheard() {
 
 function onRetry() {
   if (!state.active) return;
+  cancelRecognition();
   retrying = true;
   lastHeard = null;
   lastAnswer = null;
-  heardMs = null;
-  listening = false;
   const task = currentTask(state);
   phase = task && task.kind === 'comprehend' ? 'choose' : 'produce';
   save();
@@ -762,6 +786,7 @@ function endSession() {
     setView('home');
     return;
   }
+  cancelRecognition();
   if (state.active.lastResult) pushResult(state, state.active.lastResult);
   finishCurrent(state.active.index >= state.active.tasks.length);
 }

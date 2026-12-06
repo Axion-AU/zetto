@@ -1,6 +1,9 @@
 // Zetto's learning engine. No DOM, no storage, no network: every rule here is
 // pure and runs under `node --test`.
 //
+
+import { dayNumber } from './activation.js';
+
 // Progression is over skills (lexemes, grammar, competencies), not phrases. A
 // phrase is one surface form a competency can take. The Adaptive Coach seam is
 // the state contract at the bottom: stage, latency bands, struggle counts and
@@ -140,7 +143,7 @@ function daysForBox(box) {
 }
 
 export function recordSuccess(state, skillIds, ms, now = Date.now()) {
-  const rounded = Math.round(ms);
+  const rounded = ms == null ? null : Math.round(ms);
   for (const id of skillIds) {
     const rec = ensureSkill(state, id);
     rec.seen += 1;
@@ -148,8 +151,9 @@ export function recordSuccess(state, skillIds, ms, now = Date.now()) {
     rec.struggle = Math.max(0, rec.struggle - 1);
     rec.lastMs = rounded;
     rec.lastSeen = now;
-    if (rec.bestMs == null || rounded < rec.bestMs) rec.bestMs = rounded;
-    if (rounded <= SLOW_MS) rec.box = clampBox(rec.box + 1);
+    if (rounded != null && (rec.bestMs == null || rounded < rec.bestMs)) rec.bestMs = rounded;
+    // No measurement is not evidence of automatic recall, so the box holds.
+    if (rounded != null && rounded <= SLOW_MS) rec.box = clampBox(rec.box + 1);
     rec.due = now + daysForBox(rec.box) * DAY_MS;
   }
   return skillIds.map((id) => state.skills[id]);
@@ -173,7 +177,8 @@ export function recordHold(state, skillIds, ms, now = Date.now()) {
   const rounded = ms == null ? null : Math.round(ms);
   for (const id of skillIds) {
     const rec = ensureSkill(state, id);
-    rec.seen += 1;
+    // A hold is not an attempt at recall: it must not turn an unseen skill into
+    // a seen-but-unscheduled one, nor disturb the schedule of a seen skill.
     rec.lastMs = rounded;
     rec.lastSeen = now;
   }
@@ -181,14 +186,14 @@ export function recordHold(state, skillIds, ms, now = Date.now()) {
 }
 
 export function recordPractice(state, skillIds, ms, now = Date.now()) {
-  const rounded = Math.round(ms);
+  const rounded = ms == null ? null : Math.round(ms);
   for (const id of skillIds) {
     const rec = ensureSkill(state, id);
     rec.seen += 1;
     rec.correct += 1;
     rec.lastMs = rounded;
     rec.lastSeen = now;
-    if (rec.bestMs == null || rounded < rec.bestMs) rec.bestMs = rounded;
+    if (rounded != null && (rec.bestMs == null || rounded < rec.bestMs)) rec.bestMs = rounded;
   }
   return skillIds.map((id) => state.skills[id]);
 }
@@ -264,11 +269,20 @@ function keyToMs(key) {
   return new Date(y, m - 1, d).getTime();
 }
 
+// Calendar-day arithmetic, not a fixed 24-hour step. `dayNumber` counts local
+// calendar days; turning the previous count back into a local midnight keeps
+// the streak intact when an offset changes between those two days.
+function previousLocalDayKey(now) {
+  const previous = dayNumber(now) - 1;
+  const utc = new Date(previous * DAY_MS);
+  return dateKey(new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate()).getTime());
+}
+
 export function touchStreak(state, now = Date.now()) {
   if (!state.streak) state.streak = { count: 0, last: null };
   const today = dateKey(now);
   if (state.streak.last === today) return state.streak;
-  const yesterday = dateKey(keyToMs(today) - DAY_MS);
+  const yesterday = previousLocalDayKey(now);
   state.streak.count = state.streak.last === yesterday ? (state.streak.count || 0) + 1 : 1;
   state.streak.last = today;
   return state.streak;

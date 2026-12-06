@@ -39,6 +39,7 @@ import {
   competencyProgress,
   competencyReady,
   currentTask,
+  dateKey,
   describeTime,
   dueCount,
   dueSkillIds,
@@ -489,4 +490,177 @@ test('every kana glyph in the course has a reviewed reading', () => {
       }
     }
   }
+});
+
+/* ----------------------------- AXI-112 regression coverage ----------------------------- */
+
+test('speech matching accepts whole answers but not a bare shared tail', () => {
+  const state = newState(BASE);
+  const task = makeTask(state, { frameId: 'f-request', assignment: { obj: 'water' }, kind: 'produce' }, 0);
+  const status = (heard) => checkProduction(heard, task).status;
+  assert.equal(status('お水をください'), 'match', 'full kana');
+  assert.equal(status('omizu o kudasai'), 'match', 'full romaji');
+  assert.equal(status('ください'), 'mismatch', 'tail-only');
+  assert.equal(status('お茶をください'), 'mismatch', 'wrong noun with same tail');
+  assert.equal(status(''), 'unavailable', 'empty');
+  assert.equal(status('を'), 'mismatch', 'single particle');
+});
+
+test('a neutral hold keeps an unseen skill new and keeps a seen skill due', () => {
+  const state = newState(BASE);
+  const held = recordHold(state, ['comp:request'], null, BASE)[0];
+  assert.equal(held.seen, 0, 'a hold is not an attempt at recall');
+  assert.equal(held.due, null);
+  assert.ok(!dueSkillIds(state, BASE).includes('comp:request'));
+
+  recordSuccess(state, ['comp:order'], 1500, BASE);
+  const due = state.skills['comp:order'].due;
+  recordHold(state, ['comp:order'], null, BASE + DAY_MS);
+  assert.equal(state.skills['comp:order'].due, due, 'hold keeps the existing due date');
+  assert.equal(state.skills['comp:order'].box, 1);
+});
+
+test('a streak survives both Australian daylight-saving transitions', () => {
+  const originalZone = process.env.TZ;
+  process.env.TZ = 'Australia/Melbourne';
+  try {
+    const cases = [
+      { label: 'into spring forward', previous: local(2026, 10, 3), now: local(2026, 10, 4) },
+      { label: 'out of spring forward', previous: local(2026, 10, 4), now: local(2026, 10, 5) },
+      { label: 'into fall back', previous: local(2026, 4, 4), now: local(2026, 4, 5) },
+      { label: 'out of fall back', previous: local(2026, 4, 5), now: local(2026, 4, 6) },
+    ];
+    for (const item of cases) {
+      const state = newState(item.now);
+      state.streak = { count: 2, last: dateKey(item.previous) };
+      touchStreak(state, item.now);
+      assert.equal(state.streak.count, 3, `${item.label} must continue the streak`);
+      assert.equal(state.streak.last, dateKey(item.now));
+    }
+  } finally {
+    if (originalZone === undefined) delete process.env.TZ;
+    else process.env.TZ = originalZone;
+  }
+});
+
+test('a success with no measurement does not promote or invent a best time', () => {
+  const state = newState(BASE);
+  const rec = recordSuccess(state, ['comp:request'], null, BASE)[0];
+  assert.equal(rec.lastMs, null);
+  assert.equal(rec.bestMs, null);
+  assert.equal(rec.box, 0, 'unknown speed is not evidence of automatic recall');
+  assert.equal(rec.due, BASE, 'unmeasured skill returns immediately');
+  const practice = recordPractice(state, ['comp:request'], null, BASE)[0];
+  assert.equal(practice.lastMs, null);
+  assert.equal(practice.bestMs, null);
+});
+
+// A small DOM stand-in so the browser module can run under node --test without
+// adding a dependency. It models only the surface app.js touches.
+class FakeElement {
+  constructor(id = '') {
+    this.id = id;
+    this.hidden = false;
+    this.textContent = '';
+    this.className = '';
+    this.type = '';
+    this.style = {};
+    this.dataset = {};
+    this.listeners = new Map();
+    this.children = [];
+  }
+  addEventListener(name, fn) {
+    if (!this.listeners.has(name)) this.listeners.set(name, []);
+    this.listeners.get(name).push(fn);
+  }
+  click() {
+    for (const fn of this.listeners.get('click') || []) fn({});
+  }
+  replaceChildren(...children) { this.children = children; }
+  append(...children) { this.children.push(...children); }
+  setAttribute() {}
+}
+
+function browserStub() {
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, new FakeElement(id));
+    return elements.get(id);
+  };
+  const views = ['home', 'session', 'summary', 'progress'].map((name) => element(`view-${name}`));
+  const storage = new Map();
+  const recognitions = [];
+  class FakeRecognition {
+    constructor() {
+      this.onresult = null;
+      this.onerror = null;
+      this.onend = null;
+      recognitions.push(this);
+    }
+    start() {}
+    abort() {}
+  }
+  globalThis.window = {
+    SpeechRecognition: FakeRecognition,
+    webkitSpeechRecognition: FakeRecognition,
+    scrollTo() {},
+    confirm: () => true,
+    setTimeout: () => 0,
+  };
+  globalThis.document = {
+    readyState: 'complete',
+    getElementById: element,
+    querySelectorAll: (selector) => (selector === '.view' ? views : []),
+    createElement: () => new FakeElement(),
+    createElementNS: () => new FakeElement(),
+    addEventListener: () => {},
+  };
+  globalThis.localStorage = {
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, value),
+  };
+  return { element, recognitions };
+}
+
+function seedProduceSession() {
+  const seeded = newState(BASE);
+  const taskA = makeTask(seeded, { frameId: 'f-request', assignment: { obj: 'water' }, kind: 'produce' }, 0);
+  const taskB = makeTask(seeded, { frameId: 'f-request', assignment: { obj: 'tea' }, kind: 'produce' }, 1);
+  seeded.active = { tasks: [taskA, taskB], index: 0, results: [], startedAt: BASE, lastResult: null, seed: 0 };
+  globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
+  return { taskA, taskB };
+}
+
+test('a failed recognition attempt never becomes a response-time measurement', async () => {
+  const dom = browserStub();
+  seedProduceSession();
+  await import('../product/app.js?axi112-main-failed');
+  dom.element('meet-next-btn').click();
+  const recognition = dom.recognitions[dom.recognitions.length - 1];
+  assert.ok(recognition && typeof recognition.onresult === 'function');
+  recognition.onerror({});
+  dom.element('said-btn').click();
+  const record = window.Zetto.getState().skills['comp:request'];
+  assert.equal(record.lastMs, null, 'mic failure must not produce a measurement');
+  assert.equal(record.bestMs, null);
+  assert.equal(record.box, 0, 'no promotion from an attempt that produced no audio');
+});
+
+test('a delayed callback for a changed task is discarded without state mutation', async () => {
+  const dom = browserStub();
+  const { taskA } = seedProduceSession();
+  await import('../product/app.js?axi112-main-stale');
+  dom.element('meet-next-btn').click();
+  const recognition = dom.recognitions[dom.recognitions.length - 1];
+  const delayedResult = recognition.onresult;
+
+  dom.element('reveal-btn').click();
+  dom.element('feedback-next-btn').click();
+  const active = window.Zetto.getState().active;
+  assert.notEqual(active.tasks[active.index].key, taskA.key, 'the active task actually changed');
+  const before = window.Zetto.getState();
+
+  delayedResult({ results: [[{ transcript: taskA.utterance.kana }]] });
+  const after = window.Zetto.getState();
+  assert.deepEqual(after.skills, before.skills, 'stale callback must not record anything');
 });
