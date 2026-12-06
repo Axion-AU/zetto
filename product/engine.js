@@ -380,13 +380,13 @@ export function makeTask(state, spec, seed = 0) {
       };
     }),
   ];
-  // Each construction is one group of alternative spellings: ください and
-  // kudasai are two ways to satisfy the same requirement, not two requirements.
+  // Only required markers create speech groups. Soft markers stay in the
+  // taught grammar. Each group accepts any spelling listed in markers.
   for (const id of utterance.grammar) {
     const rule = grammarById.get(id);
-    if (!rule) continue;
+    if (!rule?.markers.length) continue;
     groups.push({
-      label: rule.markers[0] || rule.name,
+      label: rule.markers[0],
       surfaces: rule.markers.map((marker) => normalizeSpeech(marker)),
       pinned: true,
       kind: 'grammar',

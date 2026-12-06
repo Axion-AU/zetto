@@ -224,6 +224,30 @@ test('comprehension options carry exactly one right answer', () => {
 
 /* ---------------------------------------------------------- speech checking */
 
+test('every curriculum frame accepts canonical kana and romaji in production and generalisation', () => {
+  const state = newState(BASE);
+  for (const frame of frames) {
+    for (const kind of ['produce', 'generalise']) {
+      const task = makeTask(state, { kind, frameId: frame.id, open: kind === 'generalise' });
+      for (const script of ['kana', 'romaji']) {
+        const checked = checkProduction(task.utterance[script], task);
+        assert.equal(checked.status, 'match', `${frame.id} ${kind} ${script}: ${checked.missing.join(', ')}`);
+      }
+    }
+  }
+});
+
+test('a soft topic marker remains taught without becoming a required speech group', () => {
+  const state = newState(BASE);
+  const task = makeTask(state, { kind: 'comprehend', frameId: 'f-location' });
+  assert.ok(task.utterance.grammar.includes('topic-wa'));
+  assert.ok(task.groups.every((group) => group.surfaces.length > 0));
+  const correct = task.options.findIndex((option) => option.correct);
+  assert.equal(checkComprehension(correct, task).correct, true);
+  assert.equal(checkComprehension((correct + 1) % task.options.length, task).correct, false);
+  assert.equal(checkProduction('どこですか', task).status, 'mismatch');
+});
+
 test('a correct utterance is accepted across kana, kanji, romaji and a dropped particle', () => {
   const state = newState(BASE);
   const task = makeTask(state, { kind: 'produce', frameId: 'f-request', assignment: { obj: 'water' } }, 1);
