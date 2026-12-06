@@ -465,3 +465,171 @@ test('every kana glyph in the course has a reviewed reading', () => {
     }
   }
 });
+
+/* ----------------------------- AXI-112 regression coverage ----------------------------- */
+
+test('speech matching accepts whole answers but not a bare shared tail', () => {
+  const phrase = curriculum.phrases.find((item) => item.kana === 'これをください。');
+  assert.equal(checkTranscript('これをください', phrase).status, 'match', 'full kana');
+  assert.equal(checkTranscript('kore o kudasai', phrase).status, 'match', 'full romaji');
+  assert.equal(checkTranscript('ください', phrase).status, 'mismatch', 'tail-only must not match');
+  assert.equal(checkTranscript('お茶をください', phrase).status, 'mismatch', 'wrong noun with same tail');
+  assert.equal(checkTranscript('', phrase).status, 'unavailable', 'empty');
+  assert.equal(checkTranscript('を', phrase).status, 'mismatch', 'single particle');
+});
+
+test('a neutral hold keeps an unseen phrase new and keeps a seen phrase due', () => {
+  const state = newState(BASE);
+  const unseen = curriculum.phrases[0];
+  applyHold(state, unseen.id, null, BASE);
+  assert.equal(state.phrases[unseen.id].seen, 0, 'a hold is not an attempt at recall');
+  assert.ok(newIds(state, curriculum).includes(unseen.id), 'phrase is still new');
+  assert.ok(!dueIds(state, curriculum, BASE).includes(unseen.id), 'phrase is not due');
+
+  const seen = curriculum.phrases[1];
+  applySuccess(state, seen.id, 1500, BASE);
+  const due = state.phrases[seen.id].due;
+  applyHold(state, seen.id, null, BASE + DAY_MS);
+  assert.equal(state.phrases[seen.id].due, due, 'hold keeps the existing due date');
+  assert.equal(state.phrases[seen.id].box, 1, 'hold does not change the box');
+});
+
+test('a streak survives both Australian daylight-saving transitions', () => {
+  const originalZone = process.env.TZ;
+  process.env.TZ = 'Australia/Melbourne';
+  try {
+    const cases = [
+      { label: 'into spring forward', previous: local(2026, 10, 3), now: local(2026, 10, 4) },
+      { label: 'out of spring forward', previous: local(2026, 10, 4), now: local(2026, 10, 5) },
+      { label: 'into fall back', previous: local(2026, 4, 4), now: local(2026, 4, 5) },
+      { label: 'out of fall back', previous: local(2026, 4, 5), now: local(2026, 4, 6) },
+    ];
+    for (const item of cases) {
+      const state = newState(item.now);
+      state.streak = { count: 2, last: dateKey(item.previous) };
+      touchStreak(state, item.now);
+      assert.equal(state.streak.count, 3, `${item.label} must continue the streak`);
+      assert.equal(state.streak.last, dateKey(item.now));
+    }
+  } finally {
+    if (originalZone === undefined) delete process.env.TZ;
+    else process.env.TZ = originalZone;
+  }
+});
+
+test('a success with no measurement does not promote or invent a best time', () => {
+  const state = newState(BASE);
+  const rec = applySuccess(state, 'ask-1', null, BASE);
+  assert.equal(rec.lastMs, null);
+  assert.equal(rec.bestMs, null);
+  assert.equal(rec.box, 0, 'unknown speed is not evidence of automatic recall');
+  assert.equal(rec.due, BASE, 'unmeasured phrase returns immediately');
+  const practice = applyPractice(state, 'ask-1', null, BASE);
+  assert.equal(practice.lastMs, null);
+  assert.equal(practice.bestMs, null);
+});
+
+// A tiny DOM stand-in lets the browser module run under node --test without a
+// dependency. Only the surface app.js touches is modelled.
+class FakeElement {
+  constructor(id = '') {
+    this.id = id;
+    this.hidden = false;
+    this.textContent = '';
+    this.className = '';
+    this.type = '';
+    this.style = {};
+    this.listeners = new Map();
+    this.children = [];
+  }
+  addEventListener(name, fn) {
+    if (!this.listeners.has(name)) this.listeners.set(name, []);
+    this.listeners.get(name).push(fn);
+  }
+  click() {
+    for (const fn of this.listeners.get('click') || []) fn({});
+  }
+  replaceChildren(...children) { this.children = children; }
+  append(...children) { this.children.push(...children); }
+  setAttribute() {}
+}
+
+function browserStub() {
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, new FakeElement(id));
+    return elements.get(id);
+  };
+  const views = ['home', 'session', 'summary', 'progress'].map((name) => element(`view-${name}`));
+  const storage = new Map();
+  const recognitions = [];
+  class FakeRecognition {
+    constructor() {
+      this.onresult = null;
+      this.onerror = null;
+      this.onend = null;
+      this.started = false;
+      this.aborted = false;
+      recognitions.push(this);
+    }
+    start() { this.started = true; }
+    abort() { this.aborted = true; }
+  }
+  globalThis.window = {
+    SpeechRecognition: FakeRecognition,
+    webkitSpeechRecognition: FakeRecognition,
+    scrollTo() {},
+    confirm: () => true,
+    setTimeout: () => 0,
+  };
+  globalThis.document = {
+    readyState: 'complete',
+    getElementById: element,
+    querySelectorAll: (selector) => (selector === '.view' ? views : []),
+    createElement: () => new FakeElement(),
+    createElementNS: () => new FakeElement(),
+    addEventListener: () => {},
+  };
+  globalThis.localStorage = {
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, value),
+  };
+  return { element, recognitions };
+}
+
+test('a failed recognition attempt never becomes a response-time measurement', async () => {
+  const dom = browserStub();
+  await import('../product/app.js?axi112-failed-attempt');
+  dom.element('start-btn').click();
+  const firstId = window.Zetto.getState().active.ids[0];
+  dom.element('say-btn').click();
+  const recognition = dom.recognitions[dom.recognitions.length - 1];
+  assert.ok(recognition && typeof recognition.onresult === 'function');
+  recognition.onerror({});
+  dom.element('said-btn').click();
+  const record = window.Zetto.getState().phrases[firstId];
+  assert.equal(record.lastMs, null, 'mic failure must not produce a measurement');
+  assert.equal(record.bestMs, null);
+  assert.equal(record.box, 0, 'no promotion from an attempt that produced no audio');
+});
+
+test('a delayed callback for a changed card is discarded without state mutation', async () => {
+  const dom = browserStub();
+  await import('../product/app.js?axi112-stale-callback');
+  dom.element('start-btn').click();
+  const firstId = window.Zetto.getState().active.ids[0];
+  dom.element('say-btn').click();
+  const recognition = dom.recognitions[dom.recognitions.length - 1];
+  const delayedResult = recognition.onresult;
+  const phrase = curriculum.phrases.find((item) => item.id === firstId);
+
+  dom.element('reveal-btn').click();
+  dom.element('feedback-next-btn').click();
+  const secondId = window.Zetto.getState().active.ids[window.Zetto.getState().active.index];
+  assert.notEqual(secondId, firstId, 'the active card actually changed');
+  const before = window.Zetto.getState();
+
+  delayedResult({ results: [[{ transcript: phrase.kana }]] });
+  const after = window.Zetto.getState();
+  assert.deepEqual(after.phrases, before.phrases, 'stale callback must not record anything');
+});

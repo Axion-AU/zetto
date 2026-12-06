@@ -2,6 +2,8 @@
 // pure enough to run under `node --test`, which is where the scheduling rules
 // are checked.
 
+import { dayNumber } from './activation.js';
+
 export const STORAGE_KEY = 'zetto.v1';
 export const STATE_VERSION = 1;
 
@@ -60,13 +62,14 @@ function daysForBox(box) {
 // automatically. Either way it is scheduled forward from now.
 export function applySuccess(state, id, ms, now = Date.now()) {
   const rec = ensurePhrase(state, id);
-  const rounded = Math.round(ms);
+  const rounded = ms == null ? null : Math.round(ms);
   rec.seen += 1;
   rec.correct += 1;
   rec.lastMs = rounded;
   rec.lastSeen = now;
-  if (rec.bestMs == null || rounded < rec.bestMs) rec.bestMs = rounded;
-  if (rounded <= SLOW_MS) rec.box = clampBox(rec.box + 1);
+  if (rounded != null && (rec.bestMs == null || rounded < rec.bestMs)) rec.bestMs = rounded;
+  // No measurement is not evidence of automatic recall, so the box holds.
+  if (rounded != null && rounded <= SLOW_MS) rec.box = clampBox(rec.box + 1);
   rec.due = now + daysForBox(rec.box) * DAY_MS;
   return rec;
 }
@@ -90,7 +93,8 @@ export function applyMiss(state, id, ms, now = Date.now()) {
 export function applyHold(state, id, ms, now = Date.now()) {
   const rec = ensurePhrase(state, id);
   const rounded = ms == null ? null : Math.round(ms);
-  rec.seen += 1;
+  // A hold is not an attempt at recall: it must not turn an unseen phrase into
+  // a seen-but-unscheduled one, nor disturb the schedule of a seen phrase.
   rec.lastMs = rounded;
   rec.lastSeen = now;
   return rec;
@@ -100,12 +104,12 @@ export function applyHold(state, id, ms, now = Date.now()) {
 // undoing the miss's schedule, which already returns the phrase tomorrow.
 export function applyPractice(state, id, ms, now = Date.now()) {
   const rec = ensurePhrase(state, id);
-  const rounded = Math.round(ms);
+  const rounded = ms == null ? null : Math.round(ms);
   rec.seen += 1;
   rec.correct += 1;
   rec.lastMs = rounded;
   rec.lastSeen = now;
-  if (rec.bestMs == null || rounded < rec.bestMs) rec.bestMs = rounded;
+  if (rounded != null && (rec.bestMs == null || rounded < rec.bestMs)) rec.bestMs = rounded;
   return rec;
 }
 
@@ -125,12 +129,21 @@ function keyToMs(key) {
   return new Date(y, m - 1, d).getTime();
 }
 
+// Calendar-day arithmetic, not a fixed 24-hour step. `dayNumber` counts local
+// calendar days; turning the previous count back into a local midnight keeps
+// the streak intact when an offset changes between those two days.
+function previousLocalDayKey(now) {
+  const previous = dayNumber(now) - 1;
+  const utc = new Date(previous * DAY_MS);
+  return dateKey(new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate()).getTime());
+}
+
 export function touchStreak(state, now = Date.now()) {
   if (!state.streak) state.streak = { count: 0, last: null };
   const today = dateKey(now);
   const streak = state.streak;
   if (streak.last === today) return streak;
-  const yesterday = dateKey(keyToMs(today) - DAY_MS);
+  const yesterday = previousLocalDayKey(now);
   streak.count = streak.last === yesterday ? (streak.count || 0) + 1 : 1;
   streak.last = today;
   return streak;
@@ -339,34 +352,41 @@ function near(left, right, min) {
   return short >= min && (left.includes(right) || right.includes(left));
 }
 
-// Returns match, mismatch or unavailable. On a mismatch it names the chunks
-// that did not appear, so the UI can point at the actual error rather than
-// asking the learner to self-report a wrong answer as right.
+// The ways a recogniser can write the same content: as heard, with kanji read
+// as kana, and with particles dropped. A content unit is only satisfied when
+// the whole unit appears, so a short tail cannot stand in for a missing word.
+function contentForms(value) {
+  const text = normalizeSpeech(value);
+  if (!text) return [];
+  const reading = readingForm(text);
+  return [...new Set([text, reading, withoutParticles(reading)])];
+}
+
+function containsContent(heardForms, form) {
+  return heardForms.some((heard) => near(heard, form, form.length));
+}
+
+// Returns match, mismatch or unavailable. A match needs either the whole phrase
+// on one surface (kana or romaji) or every chunk of its distinguishing content.
+// On a mismatch it names the chunks that were absent.
 export function checkTranscript(transcript, phrase) {
   const heard = normalizeSpeech(transcript);
   const expected = phrase ? phrase.kana : '';
   if (!heard || !phrase) return { status: 'unavailable', heard, expected, missing: [] };
 
-  const heardReadings = readingForm(heard);
-  const heardKey = withoutParticles(heardReadings);
-  for (const form of acceptableForms(phrase)) {
-    if (
-      near(heard, form.text, 4) ||
-      near(heardKey, form.key, 4) ||
-      near(heardReadings, form.text, 4)
-    ) {
-      return { status: 'match', heard, expected, missing: [] };
-    }
+  const heardForms = contentForms(heard);
+  const wholeForms = acceptableForms(phrase).flatMap((form) => contentForms(form.text));
+  const whole = wholeForms.some((form) => heardForms.includes(form));
+
+  const chunks = phrase.chunks || [];
+  const missing = [];
+  for (const chunk of chunks) {
+    const forms = contentForms(chunk);
+    if (!forms.some((form) => containsContent(heardForms, form))) missing.push(chunk);
   }
 
-  const missing = [];
-  for (const chunk of phrase.chunks || []) {
-    const text = normalizeSpeech(chunk);
-    const readings = readingForm(text);
-    const key = withoutParticles(readings);
-    const found =
-      near(heard, text, 2) || near(heardReadings, text, 2) || near(heardKey, key, 2);
-    if (!found) missing.push(chunk);
+  if (whole || (chunks.length > 0 && missing.length === 0)) {
+    return { status: 'match', heard, expected, missing: [] };
   }
   return { status: 'mismatch', heard, expected, missing };
 }

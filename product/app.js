@@ -86,6 +86,8 @@ let retrying = false;
 let lastSession = null;
 let lastHeard = null;
 let heardMs = null;
+let attemptSeq = 0;
+let activeAttempt = null;
 let listening = false;
 let recognition = null;
 let voicesLoaded = false;
@@ -110,6 +112,7 @@ function save() {
 }
 
 function setView(next) {
+  if (view === 'session' && next !== 'session') cancelRecognition();
   view = next;
   for (const section of document.querySelectorAll('.view')) {
     section.hidden = section.id !== 'view-' + next;
@@ -264,10 +267,9 @@ function beginSession() {
     $('home-return').textContent = 'No phrases are available right now.';
     return;
   }
+  cancelRecognition();
   retrying = false;
   lastHeard = null;
-  heardMs = null;
-  listening = false;
   save();
   trackEvent('lesson_start', { mode: 'mixed' });
   setView('session');
@@ -283,10 +285,9 @@ function startFocusedSession(lessonId) {
   const pool = { phrases: curriculum.phrases.filter((phrase) => phrase.lesson === lessonId) };
   const active = startSession(state, pool, Date.now());
   if (!active) return;
+  cancelRecognition();
   retrying = false;
   lastHeard = null;
-  heardMs = null;
-  listening = false;
   save();
   trackEvent('lesson_start', { mode: 'lesson', lesson: lessonId });
   setView('session');
@@ -415,6 +416,13 @@ function onHearSlow() {
 }
 
 function cancelRecognition() {
+  attemptSeq += 1;
+  activeAttempt = null;
+  heardMs = null;
+  if (timerId) {
+    clearInterval(timerId);
+    timerId = null;
+  }
   if (!recognition) return;
   const current = recognition;
   recognition = null;
@@ -429,41 +437,39 @@ function cancelRecognition() {
   }
 }
 
+// Only a result that actually carried audio is a measurement. A failed,
+// cancelled or unavailable attempt yields null rather than a stopped clock.
 function takeMs() {
-  const elapsed = stopTimer();
-  if (heardMs != null) {
-    const value = heardMs;
-    heardMs = null;
-    return value;
-  }
-  return elapsed;
+  stopTimer();
+  const value = heardMs;
+  heardMs = null;
+  return value;
 }
 
 function onSay() {
   if (!activeCard()) return;
-  heardMs = null;
+  cancelRecognition();
   lastHeard = null;
-  listening = false;
   setStep('produce');
   autoListen();
 }
 
-function onSaid() {
+// The card is passed in so a delayed recognition callback cannot credit a
+// different card from the one whose audio it was judging.
+function recordSaid(card, ms) {
   const active = state.active;
-  const card = activeCard();
   if (!active || !card) return;
-  cancelRecognition();
-  const ms = takeMs();
   const now = Date.now();
   const before = state.phrases[card.id] || null;
+  const rounded = ms == null ? null : Math.round(ms);
   let result;
   if (retrying) {
     applyPractice(state, card.id, ms, now);
-    result = { id: card.id, outcome: 'fixed', ms: Math.round(ms), at: now };
+    result = { id: card.id, outcome: 'fixed', ms: rounded, at: now };
     retrying = false;
   } else {
     applySuccess(state, card.id, ms, now);
-    result = { id: card.id, outcome: 'success', ms: Math.round(ms), at: now };
+    result = { id: card.id, outcome: 'success', ms: rounded, at: now };
   }
   active.lastResult = result;
   active.step = 'feedback';
@@ -472,16 +478,24 @@ function onSaid() {
   renderSession();
 }
 
+function onSaid() {
+  const card = activeCard();
+  if (!state.active || !card) return;
+  const ms = takeMs();
+  cancelRecognition();
+  recordSaid(card, ms);
+}
+
 function onReveal() {
   const active = state.active;
   const card = activeCard();
   if (!active || !card) return;
-  cancelRecognition();
   const ms = takeMs();
+  cancelRecognition();
   const now = Date.now();
   const before = state.phrases[card.id] || null;
   applyMiss(state, card.id, ms, now);
-  const result = { id: card.id, outcome: 'miss', ms: Math.round(ms), at: now };
+  const result = { id: card.id, outcome: 'miss', ms: ms == null ? null : Math.round(ms), at: now };
   active.lastResult = result;
   active.step = 'remediate';
   retrying = false;
@@ -494,12 +508,12 @@ function onMisheard() {
   const active = state.active;
   const card = activeCard();
   if (!active || !card) return;
-  cancelRecognition();
   const ms = takeMs();
+  cancelRecognition();
   const now = Date.now();
   const before = state.phrases[card.id] || null;
   applyHold(state, card.id, ms, now);
-  const result = { id: card.id, outcome: 'hold', ms: Math.round(ms), at: now };
+  const result = { id: card.id, outcome: 'hold', ms: ms == null ? null : Math.round(ms), at: now };
   active.lastResult = result;
   active.step = 'feedback';
   retrying = false;
@@ -552,10 +566,9 @@ function renderRemediation(card) {
 
 function onRetry() {
   if (!state.active) return;
+  cancelRecognition();
   retrying = true;
-  heardMs = null;
   lastHeard = null;
-  listening = false;
   state.active.step = 'produce';
   save();
   renderSession();
@@ -580,16 +593,16 @@ function endSession() {
     setView('home');
     return;
   }
+  cancelRecognition();
   if (state.active.lastResult) pushResult(state, state.active.lastResult);
   finishCurrent(state.active.index >= state.active.ids.length);
 }
 
 function finishCurrent(completed) {
+  cancelRecognition();
   lastSession = finishSession(state, Date.now(), { completed });
   retrying = false;
   lastHeard = null;
-  heardMs = null;
-  listening = false;
   save();
   trackEvent('lesson_complete', {
     completed: completed === true,
@@ -781,27 +794,38 @@ function autoListen() {
     current.lang = 'ja-JP';
     current.interimResults = false;
     current.maxAlternatives = 1;
+    const attempt = { id: card.id, seq: ++attemptSeq };
+    activeAttempt = attempt;
     let settled = false;
     const clear = () => {
       if (recognition === current) recognition = null;
+      activeAttempt = null;
       listening = false;
     };
+    const isCurrent = () =>
+      activeAttempt === attempt &&
+      state.active != null &&
+      view === 'session' &&
+      activeCard() != null &&
+      activeCard().id === attempt.id;
     current.onresult = (event) => {
-      if (settled) return;
+      if (settled || !isCurrent()) return;
       settled = true;
       const text = event.results[0][0].transcript || '';
       heardMs = stopTimer();
       const check = checkTranscript(text, card);
       lastHeard = { text, check };
       clear();
-      if (check.status === 'match') onSaid();
-      else if (check.status === 'mismatch') setStep('recognition');
+      if (check.status === 'match') {
+        const ms = takeMs();
+        recordSaid(card, ms);
+      } else if (check.status === 'mismatch') setStep('recognition');
       else renderSession();
     };
     current.onerror = () => {
-      if (settled) return;
+      if (settled || !isCurrent()) return;
       settled = true;
-      heardMs = stopTimer();
+      heardMs = null;
       lastHeard = { text: '', check: { status: 'unavailable' } };
       clear();
       renderSession();
