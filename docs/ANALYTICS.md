@@ -15,27 +15,28 @@ No cookies are set, no raw IP is stored by the page, and no free text is sent.
 The payload is limited to the page, the event name and small numeric or
 enumerated properties.
 
+`/hiragana/` is a standalone static page. It loads no analytics script and sends
+none of the events below; it is intentionally excluded from measurement.
+
 ## Event dictionary
 
 | Event | Pages | Meaning | Kind |
 | --- | --- | --- | --- |
 | `app_view` | `/` | The learner app rendered. | Measured |
 | `lesson_view` | `/lesson/` | The three-minute lesson rendered. | Measured |
-| `hiragana_view` | `/hiragana/` | The hiragana landing page rendered. | Measured |
 | `lesson_start` | `/`, `/lesson/` | A practice session or drill started. On `/` the `mode` says mixed or focused; on `/lesson/` the `trigger` says said-it or drill. | Measured |
 | `step_complete` | `/`, `/lesson/` | One practice step finished. On `/` it carries `phrase`, `outcome`, `ms_bucket`, `phase`, `box_before`, `box_after`. On `/lesson/` it carries `step`, `phrase`/`drill`, `index`/`elapsed_s`. | Measured |
 | `lesson_complete` | `/`, `/lesson/` | The session or drill reached its end. Carries `produced`, `phrases`, `median_bucket` or `elapsed_s`. | Measured |
-| `return_visit` | `/`, `/lesson/`, `/hiragana/` | This browser loaded a page on a later local calendar day. Carries `days_since_last_visit` and `visit_number`. | Inferred |
+| `return_visit` | `/`, `/lesson/` | This browser loaded a page on a later local calendar day. Carries `days_since_last_visit` and `visit_number`. | Inferred |
 | `price_answer` | `/lesson/` | The answer to "Would you pay A$12 a month?". Carries `answer` (`yes` or `no`) and `price_aud`. | Measured (stated intent) |
 | `price_interest_yes` / `price_interest_no` | `/lesson/` | The original named price events, kept for continuity. Carry `price`, `amount`, `currency`, `interval`. | Measured (stated intent) |
-| `cta_click` | `/hiragana/` | A call to action was clicked. | Measured |
-| `outbound_click` | `/hiragana/`, `/lesson/` | The visitor followed an external link or mailto. | Measured |
+| `outbound_click` | `/lesson/` | The visitor followed an external link or mailto. | Measured |
 
 ## Measurable versus inferred
 
 **Measured by the product**
 
-- A page loaded (`app_view`, `lesson_view`, `hiragana_view`).
+- A page loaded (`app_view`, `lesson_view`).
 - A lesson or drill started (`lesson_start`).
 - A practice step finished, with its outcome and a response-time bucket
   (`step_complete`). The bucket is `fast` (≤3s), `ok` (3–8s), `slow` (>8s) or
@@ -82,7 +83,7 @@ It has no effect on the live origin.
 ## Reproduce the acceptance run
 
 ```bash
-npm test                                  # 31 deterministic tests, including content truth
+npm test                                  # 32 deterministic tests, including content truth
 node scripts/build.mjs
 node scripts/e2e.mjs                      # local dist, real headless Chrome
 CHROME_PATH=/path/to/chrome node scripts/e2e.mjs --url https://axion-au.github.io/zetto/
