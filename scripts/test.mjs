@@ -13,6 +13,10 @@ import {
   visitUpdate,
 } from '../product/activation.js';
 import { KANA_ROMAJI, PHRASE_REFERENCE } from './content-reference.mjs';
+import { analyticsFromWindow } from '../product/services/analytics.js';
+import { browserRecognitionProvider, typedRecognitionProvider } from '../product/services/speech-recognition.js';
+import { silentSynthesisProvider } from '../product/services/speech-synthesis.js';
+import { createStorage } from '../product/services/storage.js';
 import {
   BOX_DAYS,
   DAY_MS,
@@ -676,4 +680,97 @@ test('session history is bounded and the newest sessions survive', () => {
 test('a malformed top-level record starts fresh rather than half-loading', () => {
   assert.deepEqual(validateState({ version: 1, phrases: [] }, curriculum).phrases, {});
   assert.deepEqual(validateState('not an object', curriculum).phrases, {});
+});
+
+/* -------------------------------- AXI-115 service seams -------------------------------- */
+
+test('the browser recognition provider adapts the webkit API and aborts cleanly', () => {
+  const made = [];
+  class FakeRecognition {
+    constructor() { made.push(this); }
+    start() { this.started = true; }
+    abort() { this.aborted = true; }
+  }
+  const provider = browserRecognitionProvider({ SpeechRecognition: FakeRecognition });
+  assert.equal(provider.available(), true);
+  let heard = null;
+  const handle = provider.start({
+    onResult: (result) => { heard = result; },
+    onError: () => {},
+    onEnd: () => {},
+  });
+  assert.ok(handle);
+  const recogniser = made[0];
+  assert.ok(recogniser.started);
+  recogniser.onresult({ results: [[{ transcript: 'お水をください' }]] });
+  assert.equal(heard.transcript, 'お水をください');
+  handle.abort();
+  assert.ok(recogniser.aborted);
+  assert.equal(recogniser.onresult, null, 'abort removes handlers');
+});
+
+test('the typed provider carries text through the same result interface', () => {
+  const provider = typedRecognitionProvider();
+  assert.equal(provider.available(), true);
+  let received = null;
+  provider.start({ onResult: (result) => { received = result; }, onError: () => {}, onEnd: () => {} });
+  assert.equal(provider.submit('これをください'), true);
+  assert.equal(received.transcript, 'これをください');
+  assert.equal(received.typed, true);
+  assert.equal(provider.submit('again'), false, 'one start yields one result');
+});
+
+test('a device without speech uses silent providers without throwing', () => {
+  const synth = silentSynthesisProvider();
+  assert.equal(synth.available(), false);
+  assert.equal(synth.speak('こんにちは'), false);
+  assert.deepEqual(synth.voices(), []);
+  const recognition = browserRecognitionProvider({});
+  assert.equal(recognition.available(), false);
+  assert.equal(recognition.start({ onResult: () => {}, onError: () => {}, onEnd: () => {} }), null);
+});
+
+test('storage refuses a stale write and never overwrites a newer record', () => {
+  const map = new Map();
+  const target = {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, value),
+  };
+  const conflicts = [];
+  const storage = createStorage({ storage: target, key: 'test.zetto', onConflict: (info) => conflicts.push(info) });
+  const state = newState(BASE);
+  assert.equal(storage.save(state).written, true);
+  assert.equal(storage.save(state, 0).conflict, true, 'a stale revision is refused');
+  assert.equal(conflicts.length, 1);
+
+  map.set('test.zetto', JSON.stringify({ version: 99, revision: 2 }));
+  const loaded = storage.load(curriculum);
+  assert.equal(loaded.newer, true);
+  assert.equal(loaded.state, null);
+  assert.equal(storage.save(state).written, false, 'a newer schema is left alone');
+});
+
+test('analytics reads the loader through a facade instead of a bare global', () => {
+  const disabled = analyticsFromWindow({});
+  assert.equal(disabled.enabled, false);
+  const seen = [];
+  const enabled = analyticsFromWindow({
+    zettoAnalytics: { enabled: true, utm: { utm_source: 'test' }, track: (name, props) => seen.push([name, props]) },
+  });
+  enabled.track('lesson_start', { mode: 'typed' });
+  assert.deepEqual(seen, [['lesson_start', { utm_source: 'test', mode: 'typed' }]]);
+});
+
+test('a typed answer reaches the same scheduling path as speech', async () => {
+  const dom = browserStub();
+  await import('../product/app.js?axi115-typed');
+  dom.element('start-btn').click();
+  dom.element('say-btn').click();
+  const firstId = window.Zetto.getState().active.ids[0];
+  const phrase = curriculum.phrases.find((item) => item.id === firstId);
+  assert.equal(window.Zetto.type(phrase.kana), true);
+  const record = window.Zetto.getState().phrases[firstId];
+  assert.equal(record.correct, 1, 'a typed match is recorded as a production');
+  assert.equal(record.box, 0, 'no audio means no automatic promotion');
+  assert.equal(record.lastMs, null, 'typed input has no audio measurement');
 });

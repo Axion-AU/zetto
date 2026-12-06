@@ -10,19 +10,15 @@ import {
   FAST_MS,
   SESSION_CAP,
   SLOW_MS,
-  STORAGE_KEY,
   applyHold,
   applyMiss,
   applyPractice,
   applySuccess,
-  checkTranscript,
   describeTime,
   dueCount,
   finishSession,
   formatMs,
-  isDue,
   lessonProgress,
-  median,
   newIds,
   newState,
   plural,
@@ -30,20 +26,28 @@ import {
   returnReason,
   speakableCount,
   startSession,
-  validateState,
-} from './engine.js';
+} from './domain/learning.js';
+import { checkTranscript } from './domain/evaluation.js';
+import { analyticsFromWindow } from './services/analytics.js';
+import { browserRecognitionProvider, typedRecognitionProvider } from './services/speech-recognition.js';
+import { browserSynthesisProvider, silentSynthesisProvider } from './services/speech-synthesis.js';
+import { createStorage } from './services/storage.js';
 
 const $ = (id) => document.getElementById(id);
-const SPEECH = typeof window !== 'undefined' && 'speechSynthesis' in window;
-const ANALYTICS = (typeof window !== 'undefined' && window.zettoAnalytics) || {
-  enabled: false,
-  utm: {},
-  track: () => {},
-};
+const SPEECH = browserSynthesisProvider();
+const RECOGNITION = browserRecognitionProvider();
+const FALLBACK_RECOGNITION = typedRecognitionProvider();
+const ANALYTICS = analyticsFromWindow();
+let storageConflict = false;
+const storage = createStorage({
+  onConflict: () => {
+    storageConflict = true;
+    if (typeof view !== 'undefined' && view === 'home') renderHome();
+  },
+});
 
 function trackEvent(name, props) {
-  if (!ANALYTICS.enabled) return;
-  ANALYTICS.track(name, Object.assign({}, ANALYTICS.utm, props || {}));
+  ANALYTICS.track(name, props || {});
 }
 
 // Return is inferred from a local calendar day, not a server identity. Storage
@@ -94,21 +98,12 @@ let voicesLoaded = false;
 let jaVoice = null;
 
 function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return newState();
-    return validateState(JSON.parse(raw), curriculum);
-  } catch {
-    return newState();
-  }
+  const loaded = storage.load(curriculum);
+  return loaded.state || newState();
 }
 
 function save() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Private-mode storage can fail. The session still runs in memory.
-  }
+  storage.save(state);
 }
 
 function setView(next) {
@@ -131,8 +126,8 @@ function render() {
 /* ------------------------------------------------------------------ voice */
 
 function pickVoice() {
-  if (!SPEECH) return;
-  const voices = speechSynthesis.getVoices();
+  if (!SPEECH.available()) return;
+  const voices = SPEECH.voices();
   if (voices.length) voicesLoaded = true;
   jaVoice =
     voices.find((voice) => /^ja[-_]JP/i.test(voice.lang)) ||
@@ -144,7 +139,7 @@ function pickVoice() {
 function updateVoiceNote() {
   const note = $('voice-note');
   if (!note) return;
-  if (!SPEECH) {
+  if (!SPEECH.available()) {
     note.hidden = false;
     note.textContent =
       'This browser cannot speak Japanese. The kana and romaji still let you do the drill, but you will need to imagine the audio.';
@@ -160,17 +155,7 @@ function updateVoiceNote() {
 }
 
 function speak(text, rate = 0.9) {
-  if (!SPEECH) return;
-  try {
-    speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'ja-JP';
-    utterance.rate = rate;
-    if (jaVoice) utterance.voice = jaVoice;
-    speechSynthesis.speak(utterance);
-  } catch {
-    // A silent device is not a broken drill.
-  }
+  SPEECH.speak(text, { rate, lang: 'ja-JP', voice: jaVoice });
 }
 
 /* ------------------------------------------------------------------- home */
@@ -185,7 +170,7 @@ function renderHome() {
   $('stat-known').textContent = String(known);
   $('stat-due').textContent = String(due);
   $('stat-streak').textContent = String(streak);
-  $('home-return').textContent = returnReason(state, curriculum);
+  $('home-return').textContent = returnReason(state, curriculum) + (storageConflict ? ' Another tab saved newer progress; reload to see it.' : '');
 
   const active = state.active;
   if (active && active.index < active.ids.length) {
@@ -376,7 +361,7 @@ function setStep(step) {
 }
 
 function hasRecognition() {
-  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  return RECOGNITION.available();
 }
 
 function renderSpeechStatus() {
@@ -427,13 +412,10 @@ function cancelRecognition() {
   const current = recognition;
   recognition = null;
   listening = false;
-  current.onresult = null;
-  current.onerror = null;
-  current.onend = null;
   try {
     current.abort();
   } catch {
-    // A recogniser that cannot stop is still harmless once its handlers are gone.
+    // A recogniser that cannot stop is harmless once the attempt token is stale.
   }
 }
 
@@ -784,65 +766,89 @@ function dueLabel(rec, now) {
 // Speech checking starts with the clock, not behind another button. A clean
 // match moves straight to feedback; a different phrase stops at the comparison
 // so the learner sees the error and chooses how to treat it.
+function clearListening() {
+  recognition = null;
+  activeAttempt = null;
+  listening = false;
+}
+
 function autoListen() {
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const card = activeCard();
-  if (!Recognition || !card || listening) return;
-  try {
-    const current = new Recognition();
-    recognition = current;
-    current.lang = 'ja-JP';
-    current.interimResults = false;
-    current.maxAlternatives = 1;
-    const attempt = { id: card.id, seq: ++attemptSeq };
-    activeAttempt = attempt;
-    let settled = false;
-    const clear = () => {
-      if (recognition === current) recognition = null;
-      activeAttempt = null;
-      listening = false;
-    };
-    const isCurrent = () =>
-      activeAttempt === attempt &&
-      state.active != null &&
-      view === 'session' &&
-      activeCard() != null &&
-      activeCard().id === attempt.id;
-    current.onresult = (event) => {
-      if (settled || !isCurrent()) return;
+  if (!card || listening || !RECOGNITION.available()) return;
+  const attempt = { id: card.id, seq: ++attemptSeq };
+  activeAttempt = attempt;
+  let settled = false;
+  const isCurrentAttempt = () =>
+    activeAttempt === attempt &&
+    state.active != null &&
+    view === 'session' &&
+    activeCard() != null &&
+    activeCard().id === attempt.id;
+  const handle = RECOGNITION.start({
+    lang: 'ja-JP',
+    onResult: ({ transcript }) => {
+      if (settled || !isCurrentAttempt()) return;
       settled = true;
-      const text = event.results[0][0].transcript || '';
       heardMs = stopTimer();
-      const check = checkTranscript(text, card);
-      lastHeard = { text, check };
-      clear();
+      const check = checkTranscript(transcript, card);
+      lastHeard = { text: transcript, check };
+      clearListening();
       if (check.status === 'match') {
-        const ms = takeMs();
-        recordSaid(card, ms);
+        recordSaid(card, takeMs());
       } else if (check.status === 'mismatch') setStep('recognition');
       else renderSession();
-    };
-    current.onerror = () => {
-      if (settled || !isCurrent()) return;
+    },
+    onError: () => {
+      if (settled || !isCurrentAttempt()) return;
       settled = true;
       heardMs = null;
       lastHeard = { text: '', check: { status: 'unavailable' } };
-      clear();
+      clearListening();
       renderSession();
-    };
-    current.onend = () => {
-      clear();
+    },
+    onEnd: () => {
+      clearListening();
       if (!settled && view === 'session') renderSession();
-    };
-    listening = true;
-    renderSpeechStatus();
-    current.start();
-  } catch {
-    listening = false;
-    recognition = null;
+    },
+  });
+  if (!handle) {
+    clearListening();
     lastHeard = { text: '', check: { status: 'unavailable' } };
     renderSession();
+    return;
   }
+  if (!settled) {
+    recognition = handle;
+    listening = true;
+    renderSpeechStatus();
+  }
+}
+
+// Typed completion uses the silent provider, so a lesson still works where no
+// recogniser exists. There is no audio, therefore no time measurement.
+function typePhrase(text) {
+  const card = activeCard();
+  if (!card || view !== 'session') return false;
+  const attempt = { id: card.id, seq: ++attemptSeq };
+  activeAttempt = attempt;
+  let delivered = false;
+  FALLBACK_RECOGNITION.start({
+    onResult: ({ transcript }) => {
+      delivered = true;
+      if (activeAttempt !== attempt || !state.active) return;
+      const check = checkTranscript(transcript, card);
+      lastHeard = { text: transcript, check, typed: true };
+      activeAttempt = null;
+      if (check.status === 'match') recordSaid(card, null);
+      else if (check.status === 'mismatch') setStep('recognition');
+      else renderSession();
+    },
+    onError: () => {},
+    onEnd: () => {},
+  });
+  const ok = FALLBACK_RECOGNITION.submit(text);
+  if (!delivered) activeAttempt = null;
+  return ok;
 }
 
 /* ----------------------------------------------------------------- wiring */
@@ -877,9 +883,9 @@ function wire() {
   $('progress-reset-btn').addEventListener('click', resetProgress);
   $('home-reset-btn').addEventListener('click', resetProgress);
 
-  if (SPEECH) {
+  if (SPEECH.available()) {
     pickVoice();
-    speechSynthesis.addEventListener('voiceschanged', pickVoice);
+    SPEECH.onChange(pickVoice);
     window.setTimeout(() => {
       voicesLoaded = true;
       pickVoice();
@@ -899,12 +905,14 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
     wire();
     setView('home');
+    storage.watch();
     markVisit();
     trackEvent('app_view', { product: 'zetto' });
   });
 } else {
   wire();
   setView('home');
+  storage.watch();
   markVisit();
   trackEvent('app_view', { product: 'zetto' });
 }
@@ -915,6 +923,7 @@ window.Zetto = {
   getState: () => JSON.parse(JSON.stringify(state)),
   getView: () => view,
   render: () => render(),
+  type: typePhrase,
   analytics: () => ({
     enabled: ANALYTICS.enabled === true,
     excludedReason: ANALYTICS.excludedReason || null,
