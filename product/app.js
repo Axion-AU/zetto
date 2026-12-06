@@ -2,57 +2,46 @@ import {
   competencies,
   competencyById,
   curriculum,
-  framesByCompetency,
   lessons,
   scenarioById,
   scenarios,
 } from './curriculum.js';
+import { responseBucket } from './activation.js';
+import { DEBUG } from './build-flags.js';
+import { createSessionMachine } from './session.js';
+import { recognitionProvider } from './services/speech-recognition.js';
+import { synthesisProvider } from './services/speech-synthesis.js';
 import {
-  ACTIVATION,
-  responseBucket,
-} from './activation.js';
-import {
-  BOX_DAYS,
-  DAY_MS,
   FAST_MS,
-  SESSION_CAP,
   SLOW_MS,
   STORAGE_KEY,
-  checkComprehension,
-  checkProduction,
   competencyProgress,
   competencyReady,
   currentTask,
   describeTime,
   dueCount,
-  finishSession,
   formatMs,
   isMastered,
-  makeTask,
   median,
   newState,
   plural,
   progression,
-  pushResult,
-  recordHold,
-  recordMiss,
-  recordPractice,
-  recordSuccess,
   returnReason,
-  skillIdsFor,
   speakableCount,
   stageProfile,
-  startSession,
   validateState,
   weeklyAudit,
 } from './engine.js';
 
 const $ = (id) => document.getElementById(id);
-const SPEECH = typeof window !== 'undefined' && 'speechSynthesis' in window;
+const speech = recognitionProvider();
+const synthesis = synthesisProvider();
 const ANALYTICS = (typeof window !== 'undefined' && window.zettoAnalytics) || {
   enabled: false,
   utm: {},
   track: () => {},
+  markVisit: () => {},
+  excludedReason: null,
 };
 
 const KIND_LABEL = {
@@ -69,21 +58,22 @@ const FRAME_TIP = new Map(
 
 let state = loadState();
 let view = 'home';
-let phase = 'meet';
 let timerId = null;
 let timerStart = 0;
 let timerEl = null;
-let retrying = false;
-let lastSession = null;
-let lastHeard = null;
-let lastAnswer = null;
-let heardMs = null;
-let attemptSeq = 0;
-let activeAttempt = null;
-let listening = false;
-let recognition = null;
 let voicesLoaded = false;
 let jaVoice = null;
+
+const session = createSessionMachine({
+  getState: () => state,
+  save,
+  render,
+  setView,
+  stopTimer,
+  track: trackEvent,
+  stepPayload: stepCompletePayload,
+  speech,
+});
 
 function trackEvent(name, props) {
   if (!ANALYTICS.enabled) return;
@@ -119,9 +109,10 @@ function save() {
 }
 
 function setView(next) {
-  if (view === 'session' && next !== 'session') cancelRecognition();
+  if (view === 'session' && next !== 'session') session.cancel();
   view = next;
-  for (const section of document.querySelectorAll('.view')) {
+  const sections = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.view'));
+  for (const section of sections) {
     section.hidden = section.id !== 'view-' + next;
   }
   window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
@@ -138,8 +129,8 @@ function render() {
 /* ------------------------------------------------------------------ voice */
 
 function pickVoice() {
-  if (!SPEECH) return;
-  const voices = speechSynthesis.getVoices();
+  if (!synthesis.available()) return;
+  const voices = synthesis.voices();
   if (voices.length) voicesLoaded = true;
   const saved = state.settings && state.settings.voiceUri;
   jaVoice =
@@ -154,7 +145,7 @@ function pickVoice() {
 function updateVoiceNote() {
   const note = $('voice-note');
   if (!note) return;
-  if (!SPEECH) {
+  if (!synthesis.available()) {
     note.hidden = false;
     note.textContent = 'This browser cannot speak Japanese. The kana and romaji still let you do the drill, but you will need to imagine the audio.';
     return;
@@ -168,17 +159,7 @@ function updateVoiceNote() {
 }
 
 function speak(text, rate = 0.9) {
-  if (!SPEECH) return;
-  try {
-    speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'ja-JP';
-    utterance.rate = rate;
-    if (jaVoice) utterance.voice = jaVoice;
-    speechSynthesis.speak(utterance);
-  } catch {
-    // A silent device is not a broken drill.
-  }
+  synthesis.speak(text, { rate, voice: jaVoice });
 }
 
 function speakCurrent(rate) {
@@ -260,7 +241,7 @@ function renderLessons() {
     button.type = 'button';
     button.className = 'ghost small';
     button.textContent = 'Practise this lesson';
-    button.addEventListener('click', () => startFocusedSession(lesson.id));
+    button.addEventListener('click', () => session.begin(lesson.id));
     foot.append(meta, button);
 
     article.append(head, bar, foot);
@@ -268,70 +249,8 @@ function renderLessons() {
   }
 }
 
-function resetSessionLocals() {
-  retrying = false;
-  lastHeard = null;
-  lastAnswer = null;
-  heardMs = null;
-  listening = false;
-  phase = 'meet';
-  cancelRecognition();
-}
-
 function beginSession() {
-  if (state.active && state.active.index < state.active.tasks.length) {
-    phase = 'meet';
-    setView('session');
-    return;
-  }
-  const active = startSession(state, Date.now());
-  if (!active) {
-    $('home-return').textContent = 'No skills are available right now.';
-    return;
-  }
-  resetSessionLocals();
-  save();
-  trackEvent('lesson_start', { mode: 'adaptive' });
-  setView('session');
-}
-
-function startFocusedSession(lessonId) {
-  if (state.active && state.active.index < state.active.tasks.length) {
-    phase = 'meet';
-    setView('session');
-    return;
-  }
-  const lesson = lessons.find((item) => item.id === lessonId);
-  if (!lesson) return;
-  const now = Date.now();
-  const seed = (now / DAY_MS) | 0;
-  const tasks = [];
-  for (const item of lesson.competencies) {
-    if (tasks.length >= SESSION_CAP) break;
-    const frames = framesByCompetency.get(item.id) || [];
-    if (!frames.length) continue;
-    const frame = frames[seed % frames.length];
-    const assignment = {};
-    for (const [slot, options] of Object.entries(frame.slots)) {
-      assignment[slot] = options[(seed + tasks.length) % options.length];
-    }
-    const kind = tasks.length % 2 === 0 ? 'comprehend' : 'produce';
-    const task = makeTask(state, { kind, frameId: frame.id, assignment }, seed + tasks.length);
-    if (task) tasks.push(task);
-  }
-  if (!tasks.length) return;
-  state.active = {
-    tasks,
-    index: 0,
-    results: [],
-    startedAt: now,
-    lastResult: null,
-    seed,
-  };
-  resetSessionLocals();
-  save();
-  trackEvent('lesson_start', { mode: 'lesson', lesson: lessonId });
-  setView('session');
+  if (!session.begin()) $('home-return').textContent = 'No skills are available right now.';
 }
 
 /* ---------------------------------------------------------------- session */
@@ -343,12 +262,12 @@ function renderSession() {
     return;
   }
   if (active.index >= active.tasks.length) {
-    finishCurrent(true);
+    session.finish(true);
     return;
   }
   const task = currentTask(state);
   if (!task) {
-    finishCurrent(false);
+    session.finish(false);
     return;
   }
 
@@ -367,16 +286,13 @@ function renderSession() {
   ];
   for (const block of blocks) $(block).hidden = true;
 
+  const phase = session.phase;
   if (phase === 'meet') renderMeet(task);
   else if (phase === 'choose') renderChoose(task);
   else if (phase === 'produce') renderProduce(task);
   else if (phase === 'recognition') renderRecognition(task);
   else if (phase === 'feedback') renderFeedback(active.lastResult, task);
   else if (phase === 'remediate') renderRemediate(task);
-  else {
-    phase = 'meet';
-    renderMeet(task);
-  }
 }
 
 function staffLine(task) {
@@ -426,47 +342,6 @@ function stopTimer() {
   return timerStart ? performance.now() - timerStart : 0;
 }
 
-// Only a result that actually carried audio is a measurement. A failed,
-// cancelled or unavailable attempt yields null rather than a stopped clock.
-function takeMs() {
-  stopTimer();
-  const value = heardMs;
-  heardMs = null;
-  return value;
-}
-
-function setPhase(next) {
-  phase = next;
-  save();
-  renderSession();
-}
-
-function applyOutcome(outcome, task, ms, now) {
-  const ids = skillIdsFor(task.utterance);
-  if (outcome === 'success') recordSuccess(state, ids, ms, now);
-  else if (outcome === 'fixed') recordPractice(state, ids, ms, now);
-  else if (outcome === 'miss') recordMiss(state, ids, ms, now);
-  else recordHold(state, ids, ms, now);
-  return {
-    id: task.key,
-    kind: task.kind,
-    competency: task.competency,
-    outcome,
-    ms: ms == null ? null : Math.round(ms),
-    at: now,
-  };
-}
-
-function setResult(result, nextPhase) {
-  if (!state.active) return;
-  const payload = stepCompletePayload(currentTask(state), result);
-  state.active.lastResult = result;
-  phase = nextPhase;
-  save();
-  trackEvent('step_complete', payload);
-  renderSession();
-}
-
 function renderChoose(task) {
   $('comprehend-block').hidden = false;
   $('choose-kana').textContent = task.utterance.kana;
@@ -480,37 +355,18 @@ function renderChoose(task) {
     button.className = 'secondary wide option';
     button.textContent = option.text;
     button.dataset.index = String(index);
-    button.addEventListener('click', () => onChoose(index, task));
+    button.addEventListener('click', () => session.choose(index, task));
     list.append(button);
   });
 }
 
-function onChoose(index, task) {
-  if (!state.active) return;
-  const ms = takeMs();
-  cancelRecognition();
-  const now = Date.now();
-  const check = checkComprehension(index, task);
-  const outcome = check.correct ? (retrying ? 'fixed' : 'success') : 'miss';
-  retrying = false;
-  if (check.correct) {
-    setResult(applyOutcome(outcome, task, ms, now), 'feedback');
-    return;
-  }
-  lastAnswer = { chosen: task.options[index].text, answer: check.answer };
-  setResult(applyOutcome('miss', task, ms, now), 'remediate');
-}
-
-function hasRecognition() {
-  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-}
-
 function renderSpeechStatus() {
   const note = $('speech-status');
-  if (listening) note.textContent = 'Listening… say it now.';
+  const lastHeard = session.lastHeard;
+  if (session.listening) note.textContent = 'Listening… say it now.';
   else if (lastHeard && lastHeard.check && lastHeard.check.status === 'unavailable')
     note.textContent = 'Speech check could not hear you. Use the buttons below.';
-  else if (hasRecognition())
+  else if (speech.available())
     note.textContent = 'Speech check runs automatically. You can also answer with the buttons.';
   else note.textContent = 'This browser does not offer speech recognition. Use the buttons to continue.';
 }
@@ -531,6 +387,7 @@ function renderProduce(task) {
 function renderRecognition(task) {
   stopTimer();
   $('recognition-block').hidden = false;
+  const lastHeard = session.lastHeard;
   const check = lastHeard && lastHeard.check;
   const text = lastHeard ? lastHeard.text : '';
   $('heard-text').textContent = text
@@ -587,6 +444,7 @@ function renderRemediate(task) {
   $('remediate-kana').textContent = task.utterance.kana;
   $('remediate-romaji').textContent = task.utterance.romaji;
   const answer = $('remediate-answer');
+  const lastAnswer = session.lastAnswer;
   if (lastAnswer) {
     answer.hidden = false;
     answer.textContent = `You chose “${lastAnswer.chosen}”. The meaning was “${lastAnswer.answer}”.`;
@@ -606,208 +464,21 @@ function renderRemediate(task) {
   }
 }
 
-function cancelRecognition() {
-  attemptSeq += 1;
-  activeAttempt = null;
-  heardMs = null;
-  if (timerId) {
-    clearInterval(timerId);
-    timerId = null;
-  }
-  if (!recognition) return;
-  const current = recognition;
-  recognition = null;
-  listening = false;
-  current.onresult = null;
-  current.onerror = null;
-  current.onend = null;
-  try {
-    current.abort();
-  } catch {
-    // A recogniser that cannot stop is harmless once its handlers are gone.
-  }
-}
-
-function autoListen() {
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const task = currentTask(state);
-  if (!Recognition || !task || listening) return;
-  try {
-    const current = new Recognition();
-    recognition = current;
-    current.lang = 'ja-JP';
-    current.interimResults = false;
-    current.maxAlternatives = 1;
-    const attempt = { id: task.key, seq: ++attemptSeq };
-    activeAttempt = attempt;
-    let settled = false;
-    const clear = () => {
-      if (recognition === current) recognition = null;
-      activeAttempt = null;
-      listening = false;
-    };
-    const isCurrent = () =>
-      activeAttempt === attempt &&
-      state.active != null &&
-      view === 'session' &&
-      currentTask(state) != null &&
-      currentTask(state).key === attempt.id;
-    current.onresult = (event) => {
-      if (settled || !isCurrent()) return;
-      settled = true;
-      const text = event.results[0][0].transcript || '';
-      heardMs = stopTimer();
-      const check = checkProduction(text, task);
-      lastHeard = { text, check };
-      clear();
-      if (check.status === 'match') {
-        const ms = takeMs();
-        recordSaid(task, ms);
-      } else if (check.status === 'mismatch') setPhase('recognition');
-      else renderSession();
-    };
-    current.onerror = () => {
-      if (settled || !isCurrent()) return;
-      settled = true;
-      heardMs = null;
-      lastHeard = { text: '', check: { status: 'unavailable' } };
-      clear();
-      renderSession();
-    };
-    current.onend = () => {
-      clear();
-      if (!settled && view === 'session') renderSession();
-    };
-    listening = true;
-    renderSpeechStatus();
-    current.start();
-  } catch {
-    listening = false;
-    recognition = null;
-    lastHeard = { text: '', check: { status: 'unavailable' } };
-    renderSession();
-  }
-}
-
-function onMeetNext() {
-  const task = currentTask(state);
-  if (!task) return;
-  if (task.kind === 'comprehend') {
-    setPhase('choose');
-    return;
-  }
-  cancelRecognition();
-  lastHeard = null;
-  setPhase('produce');
-  autoListen();
-}
-
-// The task is passed in so a delayed recognition callback cannot credit a
-// different task from the one whose audio it was judging.
-function recordSaid(task, ms) {
-  const now = Date.now();
-  const outcome = retrying ? 'fixed' : 'success';
-  retrying = false;
-  setResult(applyOutcome(outcome, task, ms, now), 'feedback');
-}
-
-function onSaid() {
-  const task = currentTask(state);
-  if (!task || !state.active) return;
-  const ms = takeMs();
-  cancelRecognition();
-  recordSaid(task, ms);
-}
-
-function onReveal() {
-  const task = currentTask(state);
-  if (!task) return;
-  const ms = takeMs();
-  cancelRecognition();
-  retrying = false;
-  setResult(applyOutcome('miss', task, ms, Date.now()), 'remediate');
-}
-
-function onMisheard() {
-  const task = currentTask(state);
-  if (!task) return;
-  const ms = takeMs();
-  cancelRecognition();
-  retrying = false;
-  lastHeard = null;
-  setResult(applyOutcome('hold', task, ms, Date.now()), 'feedback');
-}
-
-function onRetry() {
-  if (!state.active) return;
-  cancelRecognition();
-  retrying = true;
-  lastHeard = null;
-  lastAnswer = null;
-  const task = currentTask(state);
-  phase = task && task.kind === 'comprehend' ? 'choose' : 'produce';
-  save();
-  renderSession();
-  if (phase === 'produce') autoListen();
-}
-
-function nextCard() {
-  if (!state.active) return;
-  if (state.active.lastResult) pushResult(state, state.active.lastResult);
-  save();
-  if (!state.active || state.active.index >= state.active.tasks.length) {
-    finishCurrent(true);
-    return;
-  }
-  phase = 'meet';
-  lastAnswer = null;
-  renderSession();
-}
-
-function endSession() {
-  if (!state.active) {
-    setView('home');
-    return;
-  }
-  cancelRecognition();
-  if (state.active.lastResult) pushResult(state, state.active.lastResult);
-  finishCurrent(state.active.index >= state.active.tasks.length);
-}
-
-function finishCurrent(completed) {
-  lastSession = finishSession(state, Date.now(), { completed });
-  cancelRecognition();
-  retrying = false;
-  lastHeard = null;
-  lastAnswer = null;
-  heardMs = null;
-  listening = false;
-  phase = 'meet';
-  save();
-  trackEvent('lesson_complete', {
-    completed: completed === true,
-    produced: lastSession ? lastSession.produced : 0,
-    skills: lastSession ? lastSession.tasks.length : 0,
-    median_bucket: responseBucket(lastSession ? lastSession.medianMs : null, FAST_MS, SLOW_MS),
-  });
-  setView(lastSession ? 'summary' : 'home');
-}
-
 /* --------------------------------------------------------------- summary */
 
 function renderSummary() {
-  const session = lastSession || state.sessions[state.sessions.length - 1] || null;
-  const produced = session ? session.produced : 0;
+  const summary = session.lastSession || state.sessions[state.sessions.length - 1] || null;
+  const produced = summary ? summary.produced : 0;
   $('summary-title').textContent = produced > 0
     ? `You produced ${plural(produced, 'thing')} in Japanese.`
     : 'Session ended.';
   $('summary-produced').textContent = String(produced);
-  $('summary-median').textContent = session && session.medianMs != null ? formatMs(session.medianMs) : '—';
+  $('summary-median').textContent = summary && summary.medianMs != null ? formatMs(summary.medianMs) : '—';
   $('summary-due').textContent = String(dueCount(state));
   const p = progression(state);
   $('summary-new').textContent = String(p.competenciesAvailable);
   $('summary-stage').textContent = `Now at ${p.profile.label}: listen ${p.profile.inputOutput.split(':')[0]}%, speak ${p.profile.inputOutput.split(':')[1]}%, ${p.profile.scaffold} scaffolding.`;
-  const byKind = session ? session.byKind || {} : {};
+  const byKind = summary ? summary.byKind || {} : {};
   $('summary-bykind').textContent = Object.keys(byKind).length
     ? Object.entries(byKind).map(([kind, count]) => `${KIND_LABEL[kind] || kind} ${count}`).join(' · ')
     : '';
@@ -815,9 +486,9 @@ function renderSummary() {
 
   const list = $('summary-list');
   list.replaceChildren();
-  if (session) {
-    for (const task of session.tasks) {
-      const result = session.results.find((item) => item.id === task.key);
+  if (summary) {
+    for (const task of summary.tasks) {
+      const result = summary.results.find((item) => item.id === task.key);
       const competency = competencyById.get(task.competency);
       const row = document.createElement('li');
       const name = document.createElement('span');
@@ -1026,33 +697,30 @@ function wire() {
 
   $('hear-btn').addEventListener('click', () => speakCurrent((state.settings && state.settings.rate) || 0.9));
   $('hear-slow-btn').addEventListener('click', () => speakCurrent(0.6));
-  $('meet-next-btn').addEventListener('click', onMeetNext);
+  $('meet-next-btn').addEventListener('click', session.present);
   $('choose-hear-btn').addEventListener('click', () => speakCurrent((state.settings && state.settings.rate) || 0.9));
-  $('said-btn').addEventListener('click', onSaid);
-  $('reveal-btn').addEventListener('click', onReveal);
-  $('misheard-btn').addEventListener('click', onMisheard);
-  $('heard-right-btn').addEventListener('click', onSaid);
-  $('heard-wrong-btn').addEventListener('click', onReveal);
-  $('heard-misheard-btn').addEventListener('click', onMisheard);
+  $('said-btn').addEventListener('click', () => session.say());
+  $('reveal-btn').addEventListener('click', () => session.say('miss'));
+  $('misheard-btn').addEventListener('click', () => session.say('hold'));
+  $('heard-right-btn').addEventListener('click', () => session.say());
+  $('heard-wrong-btn').addEventListener('click', () => session.say('miss'));
+  $('heard-misheard-btn').addEventListener('click', () => session.say('hold'));
   $('feedback-hear-btn').addEventListener('click', () => speakCurrent((state.settings && state.settings.rate) || 0.9));
-  $('feedback-next-btn').addEventListener('click', nextCard);
+  $('feedback-next-btn').addEventListener('click', session.next);
   $('remediate-hear-btn').addEventListener('click', () => speakCurrent((state.settings && state.settings.rate) || 0.9));
-  $('retry-btn').addEventListener('click', onRetry);
-  $('moveon-btn').addEventListener('click', nextCard);
-  $('end-btn').addEventListener('click', endSession);
+  $('retry-btn').addEventListener('click', session.retry);
+  $('moveon-btn').addEventListener('click', session.next);
+  $('end-btn').addEventListener('click', session.end);
 
-  $('summary-again-btn').addEventListener('click', () => {
-    lastSession = null;
-    beginSession();
-  });
+  $('summary-again-btn').addEventListener('click', beginSession);
   $('summary-progress-btn').addEventListener('click', () => setView('progress'));
   $('back-home-btn').addEventListener('click', () => setView('home'));
   $('progress-reset-btn').addEventListener('click', resetProgress);
   $('home-reset-btn').addEventListener('click', resetProgress);
 
-  if (SPEECH) {
+  if (synthesis.available()) {
     pickVoice();
-    speechSynthesis.addEventListener('voiceschanged', pickVoice);
+    synthesis.onChange(pickVoice);
     window.setTimeout(() => {
       voicesLoaded = true;
       pickVoice();
@@ -1063,8 +731,7 @@ function wire() {
 function resetProgress() {
   if (!window.confirm('Reset all progress in this browser? This cannot be undone.')) return;
   state = newState();
-  lastSession = null;
-  resetSessionLocals();
+  session.clear();
   save();
   setView('home');
 }
@@ -1083,7 +750,7 @@ if (document.readyState === 'loading') {
   trackEvent('app_view', { product: 'zetto' });
 }
 
-window.Zetto = {
+if (DEBUG) window.Zetto = {
   getState: () => JSON.parse(JSON.stringify(state)),
   getView: () => view,
   render: () => render(),

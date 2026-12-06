@@ -669,12 +669,14 @@ test('a failed recognition attempt never becomes a response-time measurement', a
   const dom = browserStub();
   const { taskA } = seedProduceSession();
   await import('../product/app.js?axi112-main-failed');
+  assert.equal(window.Zetto, undefined, 'source defaults to the production debug setting');
+  dom.element('start-btn').click();
   dom.element('meet-next-btn').click();
   const recognition = dom.recognitions[dom.recognitions.length - 1];
   assert.ok(recognition && typeof recognition.onresult === 'function');
   recognition.onerror({});
   dom.element('said-btn').click();
-  const record = window.Zetto.getState().skills['comp:request'];
+  const record = JSON.parse(localStorage.getItem(STORAGE_KEY)).skills['comp:request'];
   assert.equal(record.lastMs, null, 'mic failure must not produce a measurement');
   assert.equal(record.bestMs, null);
   assert.equal(record.box, 0, 'no promotion from an attempt that produced no audio');
@@ -692,17 +694,19 @@ test('a delayed callback for a changed task is discarded without state mutation'
   const dom = browserStub();
   const { taskA } = seedProduceSession();
   await import('../product/app.js?axi112-main-stale');
+  assert.equal(window.Zetto, undefined, 'source defaults to the production debug setting');
+  dom.element('start-btn').click();
   dom.element('meet-next-btn').click();
   const recognition = dom.recognitions[dom.recognitions.length - 1];
   const delayedResult = recognition.onresult;
 
   dom.element('reveal-btn').click();
-  dom.element('feedback-next-btn').click();
-  const active = window.Zetto.getState().active;
+  dom.element('moveon-btn').click();
+  const active = JSON.parse(localStorage.getItem(STORAGE_KEY)).active;
   assert.notEqual(active.tasks[active.index].key, taskA.key, 'the active task actually changed');
-  const before = window.Zetto.getState();
+  const before = JSON.parse(localStorage.getItem(STORAGE_KEY));
 
   delayedResult({ results: [[{ transcript: taskA.utterance.kana }]] });
-  const after = window.Zetto.getState();
+  const after = JSON.parse(localStorage.getItem(STORAGE_KEY));
   assert.deepEqual(after.skills, before.skills, 'stale callback must not record anything');
 });

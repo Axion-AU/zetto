@@ -6,9 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const source = join(root, 'product');
-const dist = join(root, 'dist');
+const debug = process.env.ZETTO_DEBUG === '1';
+const distName = debug ? 'dist-debug' : 'dist';
+const dist = join(root, distName);
 
-const required = ['index.html', 'privacy.html', 'app.js', 'activation.js', 'engine.js', 'curriculum.js', 'styles.css', 'analytics.js'];
+const required = ['index.html', 'privacy.html', 'app.js', 'activation.js', 'engine.js', 'curriculum.js', 'styles.css', 'analytics.js', 'session.js', 'services/speech-recognition.js', 'services/speech-synthesis.js', 'build-flags.js'];
 for (const file of required) {
   if (!existsSync(join(source, file))) {
     console.error(`build: missing product/${file}`);
@@ -36,6 +38,12 @@ if (existsSync(publicDir)) {
   }
 }
 
+if (debug) {
+  for (const target of [dist, join(dist, 'lesson')]) {
+    writeFileSync(join(target, 'build-flags.js'), 'export const DEBUG = true;\n');
+  }
+}
+
 writeFileSync(join(dist, '.nojekyll'), '');
 writeFileSync(
   join(dist, 'build.json'),
@@ -45,5 +53,5 @@ writeFileSync(
 const listing = readdirSync(dist, { withFileTypes: true })
   .map((entry) => (entry.isDirectory() ? entry.name + '/' : entry.name))
   .sort();
-console.log(`build: wrote dist/ (${listing.join(', ')})`);
-console.log(`build: open http://localhost:8000/ after serving dist/`);
+console.log(`build: wrote ${distName}/ (${listing.join(', ')})`);
+console.log(`build: open http://localhost:8000/ after serving ${distName}/`);
