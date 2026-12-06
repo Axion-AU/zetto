@@ -1,75 +1,88 @@
 /* Zetto analytics loader and event queue.
  *
  * Self-hosted Umami, cookie-free, no personal data. This file is the single
- * place that decides whether analytics runs at all. It is deliberately
- * explicit: a visitor is excluded by a named signal, not inferred from a
- * guess. When excluded, the tracker script is never loaded, so no page view
- * and no event is sent.
+ * place that decides whether analytics runs at all, and the only writer of the
+ * visit counter. It is deliberately explicit: a visitor is excluded by a named
+ * signal, not inferred from a guess. When excluded, the tracker script is never
+ * loaded, so no page view and no event is sent.
+ *
+ * The visit/return rule itself lives in activation.js (visitUpdate). This
+ * loader only supplies the browser's storage, clock and event sink to that
+ * rule, so every page writes one counter and emits the same return_visit event.
  *
  * Opt out on any Zetto page with ?analytics=off (remembered in this browser)
  * or ?analytics=on to undo it. No cookie and no identifier is used for the
  * opt-out; it is a local flag only.
  */
-(function () {
-  'use strict';
+import { ACTIVATION, visitUpdate } from './activation.js';
 
-  var CONFIG = {
-    websiteId: '5f55bc46-5f1f-4703-9dac-a647cbe44134',
-    hostUrl: 'https://analytics.axionventures.com.au',
-    allowedHosts: ['axion-au.github.io'],
-    verifyHosts: ['localhost', '127.0.0.1'],
-    optOutKey: 'zetto.analytics.exclude'
-  };
+export const CONFIG = Object.freeze({
+  websiteId: '5f55bc46-5f1f-4703-9dac-a647cbe44134',
+  hostUrl: 'https://analytics.axionventures.com.au',
+  allowedHosts: ['axion-au.github.io'],
+  verifyHosts: ['localhost', '127.0.0.1'],
+  optOutKey: 'zetto.analytics.exclude',
+});
 
-  var UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
-  var pending = [];
-  var trackerRequested = false;
-  var verification = false;
+export const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
+const AUTOMATION_UA = /HeadlessChrome|Electron|PhantomJS|SlimerJS|Puppeteer|Playwright|Chrome-Lighthouse|bingbot|Googlebot|crawler|spider|curl\/|wget\/|python-requests|axios\/|uptime|pingdom|statuscake|site24x7|datadog/i;
 
-  function readUtm() {
-    var out = {};
-    try {
-      var params = new URLSearchParams(window.location.search);
-      UTM_KEYS.forEach(function (key) {
-        var value = params.get(key);
-        if (value) out[key] = String(value).slice(0, 120);
-      });
-    } catch (error) {}
-    return out;
-  }
+function readUtm(win) {
+  const out = {};
+  try {
+    const params = new URLSearchParams(win.location.search);
+    for (const key of UTM_KEYS) {
+      const value = params.get(key);
+      if (value) out[key] = String(value).slice(0, 120);
+    }
+  } catch (error) {}
+  return out;
+}
 
-  function automationUserAgent() {
-    var ua = (navigator.userAgent || '') + ' ' + (navigator.appVersion || '');
-    return /HeadlessChrome|Electron|PhantomJS|SlimerJS|Puppeteer|Playwright|Chrome-Lighthouse|bingbot|Googlebot|crawler|spider|curl\/|wget\/|python-requests|axios\/|uptime|pingdom|statuscake|site24x7|datadog/i.test(
-      ua
-    );
-  }
+function automationUserAgent(nav) {
+  const ua = (nav.userAgent || '') + ' ' + (nav.appVersion || '');
+  return AUTOMATION_UA.test(ua);
+}
+
+/* The loader's decision function. Every browser dependency is passed in so the
+ * same decision can be exercised under node --test with a fake window and
+ * localStorage. The returned api is the only public surface pages use. */
+export function createAnalytics(env = {}) {
+  const win = env.window || (typeof window !== 'undefined' ? window : null);
+  const nav = env.navigator || (typeof navigator !== 'undefined' ? navigator : {});
+  const storage = env.localStorage || (typeof localStorage !== 'undefined' ? localStorage : null);
+  const doc = env.document || (typeof document !== 'undefined' ? document : null);
+  const now = env.now || Date.now;
+
+  const pending = [];
+  let visited = false;
+  let verification = false;
 
   function exclusionReason() {
-    var host = window.location.hostname;
+    const host = win.location.hostname;
     try {
-      var params = new URLSearchParams(window.location.search);
+      const params = new URLSearchParams(win.location.search);
       if (params.get('analytics') === 'off') {
-        try { localStorage.setItem(CONFIG.optOutKey, '1'); } catch (error) {}
+        try { storage && storage.setItem(CONFIG.optOutKey, '1'); } catch (error) {}
         return 'opted-out-query';
       }
       if (params.get('analytics') === 'on') {
-        try { localStorage.removeItem(CONFIG.optOutKey); } catch (error) {}
+        try { storage && storage.removeItem(CONFIG.optOutKey); } catch (error) {}
       }
-      // Verification mode exists so the acceptance browser run can exercise the
-      // real collector from a local build. It still respects opt-out, DNT and
-      // GPC, and it is only accepted on a local host, never on the live origin.
+      // Verification mode lets an acceptance run exercise the real collector
+      // from a local build. It still respects opt-out, DNT and GPC, and it is
+      // only accepted on a local host, never on the live origin.
       if (params.get('analytics') === 'verify' && CONFIG.verifyHosts.indexOf(host) !== -1) {
         verification = true;
       }
-      if (localStorage.getItem(CONFIG.optOutKey) === '1') return 'opted-out';
+      if (storage && storage.getItem(CONFIG.optOutKey) === '1') return 'opted-out';
     } catch (error) {}
 
-    if (navigator.doNotTrack === '1' || window.doNotTrack === '1' || navigator.msDoNotTrack === '1') return 'do-not-track';
-    if (navigator.globalPrivacyControl === true || window.globalPrivacyControl === true) return 'global-privacy-control';
+    if (nav.doNotTrack === '1' || win.doNotTrack === '1' || nav.msDoNotTrack === '1') return 'do-not-track';
+    if (nav.globalPrivacyControl === true || win.globalPrivacyControl === true) return 'global-privacy-control';
     if (verification) return null;
-    if (navigator.webdriver === true) return 'automation-webdriver';
-    if (automationUserAgent()) return 'automation-user-agent';
+    if (nav.webdriver === true) return 'automation-webdriver';
+    if (automationUserAgent(nav)) return 'automation-user-agent';
     if (CONFIG.allowedHosts.indexOf(host) === -1) return 'host-not-allowed';
     return null;
   }
@@ -77,16 +90,16 @@
   function send(name, data) {
     if (!name) return;
     try {
-      if (window.umami && typeof window.umami.track === 'function') {
-        window.umami.track(name, data && typeof data === 'object' ? data : undefined);
+      if (win.umami && typeof win.umami.track === 'function') {
+        win.umami.track(name, data && typeof data === 'object' ? data : undefined);
       }
     } catch (error) {}
   }
 
   function flush() {
-    if (!window.umami || typeof window.umami.track !== 'function') return false;
+    if (!win.umami || typeof win.umami.track !== 'function') return false;
     while (pending.length > 0) {
-      var item = pending.shift();
+      const item = pending.shift();
       send(item[0], item[1]);
     }
     return true;
@@ -97,7 +110,7 @@
     if (verification && data && typeof data === 'object') {
       data = Object.assign({}, data, { verification: 1 });
     }
-    if (window.umami && typeof window.umami.track === 'function') {
+    if (win.umami && typeof win.umami.track === 'function') {
       flush();
       send(name, data);
       return;
@@ -106,60 +119,73 @@
   }
 
   // Return is inferred from the last visit stored in this browser, not from an
-  // account. A new local calendar day counts as a return.
-  function markVisit() {
-    var DAY = 24 * 60 * 60 * 1000;
-    function dayNumber(ms) {
-      var d = new Date(ms);
-      return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY);
-    }
+  // account, and the rule is the tested rule in activation.js. A new local
+  // calendar day counts as a return. This is the only visit counter writer.
+  function recordVisit() {
     try {
-      var key = 'zetto.analytics.visit.v1';
-      var prior = null;
-      var raw = localStorage.getItem(key);
-      if (raw) prior = JSON.parse(raw);
-      var now = Date.now();
-      var valid = prior && Number.isFinite(prior.lastSeen) && Number.isFinite(prior.firstSeen);
-      var gap = valid ? Math.max(0, dayNumber(now) - dayNumber(prior.lastSeen)) : 0;
-      var visits = (valid ? prior.visits : 0) + 1;
-      localStorage.setItem(
-        key,
-        JSON.stringify({ firstSeen: valid ? prior.firstSeen : now, lastSeen: now, visits: visits })
-      );
-      if (valid && gap >= 1) track('return_visit', { days_since_last_visit: gap, visit_number: visits });
+      const raw = storage.getItem(ACTIVATION.visitKey);
+      let previous = null;
+      try { previous = raw ? JSON.parse(raw) : null; } catch {}
+      const decision = visitUpdate(previous, now());
+      storage.setItem(ACTIVATION.visitKey, JSON.stringify(decision.next));
+      if (decision.isReturn) {
+        track('return_visit', {
+          days_since_last_visit: decision.dayGap,
+          visit_number: decision.next.visits,
+        });
+      }
     } catch (error) {}
   }
 
-  var utm = readUtm();
-  var reason = exclusionReason();
-  var api = {
+  async function markVisit() {
+    if (!api.enabled || !storage || visited) return;
+    visited = true;
+    try {
+      if (nav.locks) {
+        await nav.locks.request(ACTIVATION.visitKey, recordVisit);
+      } else {
+        recordVisit();
+      }
+    } catch {}
+  }
+
+  const utm = readUtm(win);
+  const reason = exclusionReason();
+  const api = {
     enabled: reason === null,
     excludedReason: reason,
-    verification: verification,
-    utm: utm,
-    track: track,
-    markVisit: markVisit
+    verification,
+    utm,
+    track,
+    markVisit,
   };
-  window.zettoAnalytics = api;
 
-  if (!api.enabled) return;
+  if (api.enabled && doc) {
+    const script = doc.createElement('script');
+    script.async = true;
+    script.defer = true;
+    script.src = CONFIG.hostUrl.replace(/\/$/, '') + '/script.js';
+    script.setAttribute('data-website-id', CONFIG.websiteId);
+    script.setAttribute('data-host-url', CONFIG.hostUrl.replace(/\/$/, ''));
+    script.setAttribute('data-domains', verification ? win.location.hostname : CONFIG.allowedHosts.join(','));
+    script.setAttribute('data-do-not-track', 'true');
+    script.onload = function () {
+      flush();
+      if (Object.keys(utm).length > 0 && win.umami && typeof win.umami.identify === 'function') {
+        try { win.umami.identify(utm); } catch (error) {}
+      }
+    };
+    (doc.head || doc.documentElement).appendChild(script);
+  }
 
-  if (trackerRequested) return;
-  trackerRequested = true;
+  return api;
+}
 
-  var script = document.createElement('script');
-  script.async = true;
-  script.defer = true;
-  script.src = CONFIG.hostUrl.replace(/\/$/, '') + '/script.js';
-  script.setAttribute('data-website-id', CONFIG.websiteId);
-  script.setAttribute('data-host-url', CONFIG.hostUrl.replace(/\/$/, ''));
-  script.setAttribute('data-domains', verification ? window.location.hostname : CONFIG.allowedHosts.join(','));
-  script.setAttribute('data-do-not-track', 'true');
-  script.onload = function () {
-    flush();
-    if (Object.keys(utm).length > 0 && window.umami && typeof window.umami.identify === 'function') {
-      try { window.umami.identify(utm); } catch (error) {}
-    }
-  };
-  (document.head || document.documentElement).appendChild(script);
-})();
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  window.zettoAnalytics = createAnalytics({
+    window,
+    navigator: typeof navigator !== 'undefined' ? navigator : undefined,
+    localStorage: typeof localStorage !== 'undefined' ? localStorage : undefined,
+    document,
+  });
+}

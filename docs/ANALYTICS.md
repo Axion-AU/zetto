@@ -48,11 +48,12 @@ enumerated properties.
 
 - **Return visit.** Zetto has no account and no server identity. A return is
   inferred only from `localStorage` (`zetto.analytics.visit.v1`) when the local
-  calendar day changes. Clearing site data, a different browser or a different
-  device all erase the inference, so the rate is a floor, not a census.
-- **Learning outcome.** `step_complete` records whether the learner said the
-  phrase and how fast, and `box_after` records the spaced-repetition interval
-  that followed. That is a behavioural proxy for learning, not a test score.
+  calendar day advances. The app, lesson and hiragana pages all use the same
+  counter and payload through the analytics loader. Browsers with Web Locks
+  serialize counter updates across tabs. Clearing site data or changing
+  browsers or devices starts a new counter.
+- **Learning outcome.** `step_complete` records the adaptive task’s competency, kind, frame, outcome and response-time
+  bucket. Standalone lesson steps instead report their own fixed lesson fields.
 - **Willingness to pay.** `price_answer` is a stated answer to a hypothetical
   question. It is not a purchase, a card, a trial or a commitment. Treat a
   `yes` as interest to follow up, never as revenue.

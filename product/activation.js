@@ -34,8 +34,8 @@ export function visitUpdate(previous, now = Date.now()) {
     dayGap,
     next: {
       firstSeen: prior ? prior.firstSeen : now,
-      lastSeen: now,
-      visits: (prior ? prior.visits : 0) + 1,
+      lastSeen: prior ? Math.max(now, prior.lastSeen) : now,
+      visits: (Number.isSafeInteger(prior?.visits) && prior.visits > 0 ? prior.visits : 0) + 1,
     },
   };
 }

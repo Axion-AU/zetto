@@ -10,7 +10,6 @@ import {
 import {
   ACTIVATION,
   responseBucket,
-  visitUpdate,
 } from './activation.js';
 import {
   BOX_DAYS,
@@ -91,31 +90,14 @@ function trackEvent(name, props) {
   ANALYTICS.track(name, Object.assign({}, ANALYTICS.utm, props || {}));
 }
 
-function markVisit() {
-  try {
-    const raw = localStorage.getItem(ACTIVATION.visitKey);
-    const previous = raw ? JSON.parse(raw) : null;
-    const decision = visitUpdate(previous, Date.now());
-    localStorage.setItem(ACTIVATION.visitKey, JSON.stringify(decision.next));
-    if (decision.isReturn) {
-      trackEvent('return_visit', {
-        days_since_last_visit: decision.dayGap,
-        visit_number: decision.next.visits,
-      });
-    }
-  } catch {
-    // No storage, no inferred return.
-  }
-}
-
-function trackStepComplete(task, result) {
-  trackEvent('step_complete', {
+function stepCompletePayload(task, result) {
+  return {
     lesson: task.competency,
     kind: task.kind,
     frame: task.frame,
     outcome: result.outcome,
     ms_bucket: responseBucket(result.ms, FAST_MS, SLOW_MS),
-  });
+  };
 }
 
 function loadState() {
@@ -477,10 +459,11 @@ function applyOutcome(outcome, task, ms, now) {
 
 function setResult(result, nextPhase) {
   if (!state.active) return;
+  const payload = stepCompletePayload(currentTask(state), result);
   state.active.lastResult = result;
   phase = nextPhase;
   save();
-  trackStepComplete(currentTask(state), result);
+  trackEvent('step_complete', payload);
   renderSession();
 }
 
@@ -1090,13 +1073,13 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
     wire();
     setView('home');
-    markVisit();
+    ANALYTICS.markVisit?.();
     trackEvent('app_view', { product: 'zetto' });
   });
 } else {
   wire();
   setView('home');
-  markVisit();
+  ANALYTICS.markVisit?.();
   trackEvent('app_view', { product: 'zetto' });
 }
 

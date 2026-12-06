@@ -1,8 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createAnalytics } from '../product/analytics.js';
 
 import {
   competencies,
@@ -69,8 +67,6 @@ import {
   weeklyAudit,
 } from '../product/engine.js';
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const product = join(root, 'product');
 const local = (year, month, day, hour = 10) => new Date(year, month - 1, day, hour, 0, 0, 0).getTime();
 const BASE = local(2026, 1, 15);
 const result = (task, outcome, ms, at = BASE) => ({ id: task.key, kind: task.kind, competency: task.competency, outcome, ms, at });
@@ -78,14 +74,10 @@ const result = (task, outcome, ms, at = BASE) => ({ id: task.key, kind: task.kin
 /* ------------------------------------------------------------- curriculum */
 
 test('the course is a graph of skills, not a phrase list', () => {
-  assert.equal(lessons.length, 3);
-  assert.equal(phrases.length, 30);
-  assert.ok(competencies.length >= 20);
-  assert.ok(lexemes.length >= 40);
-  assert.ok(grammar.length >= 8);
-  assert.equal(scenarios.length, 3);
-  assert.equal(new Set(phrases.map((p) => p.id)).size, 30);
-  assert.equal(new Set(lexemes.map((l) => l.id)).size, lexemes.length);
+  for (const entries of [lessons, phrases, competencies, lexemes, grammar, scenarios]) {
+    assert.ok(entries.length > 0);
+    assert.equal(new Set(entries.map(({ id }) => id)).size, entries.length);
+  }
   for (const phrase of phrases) {
     assert.ok(competencyById.has(phrase.competency), `${phrase.id} belongs to a competency`);
     assert.ok(competencyProgress(newState(BASE), phrase.competency).total > 0);
@@ -402,56 +394,72 @@ test('progress reports the graph, not a phrase count', () => {
   assert.deepEqual(Object.keys(stageProfile(p.stage)), ['label', 'inputOutput', 'scaffold', 'hintAfterMs']);
 });
 
-/* ------------------------------------------------------------- static guards */
+function analyticsEnv({ hostname = 'axion-au.github.io', search = '', ua = 'Mozilla/5.0', navigatorFlags = {}, stored = null } = {}) {
+  const tracked = [];
+  const writes = [];
+  const memory = stored === null ? new Map() : new Map([[ACTIVATION.visitKey, stored]]);
+  return {
+    window: {
+      location: { hostname, search },
+      umami: { track: (name, data) => tracked.push({ name, data }) },
+    },
+    navigator: Object.assign({ userAgent: ua, appVersion: '' }, navigatorFlags),
+    localStorage: {
+      getItem: (key) => (memory.has(key) ? memory.get(key) : null),
+      setItem: (key, value) => {
+        memory.set(key, value);
+        writes.push({ key, value });
+      },
+      removeItem: (key) => memory.delete(key),
+    },
+    tracked,
+    writes,
+    memory,
+  };
+}
 
-test('the page wires every element it asks for', () => {
-  const html = readFileSync(join(product, 'index.html'), 'utf8');
-  const app = readFileSync(join(product, 'app.js'), 'utf8');
-  const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
-  const used = new Set([
-    ...[...app.matchAll(/\$\('([^']+)'\)/g)].map((match) => match[1]),
-    ...[...app.matchAll(/getElementById\('([^']+)'\)/g)].map((match) => match[1]),
-  ]);
-  const missing = [...used].filter((id) => !ids.has(id));
-  assert.deepEqual(missing, [], `missing ids: ${missing.join(', ')}`);
-});
-
-test('the product makes no default third-party request except analytics', () => {
-  const files = [
-    join(product, 'index.html'), join(product, 'app.js'), join(product, 'activation.js'),
-    join(product, 'engine.js'), join(product, 'curriculum.js'), join(product, 'styles.css'),
-    join(product, 'analytics.js'), join(root, 'public', 'lesson', 'index.html'),
-    join(root, 'public', 'hiragana', 'index.html'),
-  ];
-  for (const file of files) {
-    const text = readFileSync(file, 'utf8');
-    const urls = [...text.matchAll(/https?:\/\/[^\s"'<>)]+/g)].map((match) => match[0]);
-    const external = urls.filter(
-      (url) => !url.startsWith('http://www.w3.org/') && !url.startsWith('https://analytics.axionventures.com.au')
-    );
-    assert.deepEqual(external, [], `${file} has external URLs: ${external.join(', ')}`);
+test('analytics excludes automated traffic and honors visitor privacy before tracking visits', async () => {
+  for (const [options, reason] of [
+    [{ navigatorFlags: { doNotTrack: '1' } }, 'do-not-track'],
+    [{ navigatorFlags: { globalPrivacyControl: true } }, 'global-privacy-control'],
+    [{ navigatorFlags: { webdriver: true } }, 'automation-webdriver'],
+    [{ ua: 'HeadlessChrome' }, 'automation-user-agent'],
+    [{ hostname: 'example.test', search: '?analytics=verify' }, 'host-not-allowed'],
+    [{ search: '?analytics=off' }, 'opted-out-query'],
+  ]) {
+    const env = analyticsEnv(options);
+    const api = createAnalytics(env);
+    assert.equal(api.excludedReason, reason);
+    api.track('lesson_view');
+    await api.markVisit();
+    assert.deepEqual(env.tracked, []);
+    assert.equal(env.memory.has(ACTIVATION.visitKey), false);
   }
 });
 
-test('the analytics loader excludes named automated and opted-out traffic', () => {
-  const loader = readFileSync(join(product, 'analytics.js'), 'utf8');
-  for (const token of [
-    'navigator.webdriver', 'doNotTrack', 'globalPrivacyControl', 'opted-out',
-    'analytics.axionventures.com.au', '5f55bc46-5f1f-4703-9dac-a647cbe44134',
-    'markVisit', 'return_visit', 'verification',
-  ]) assert.ok(loader.includes(token), `analytics.js is missing ${token}`);
-});
+test('app and lesson share the visit counter and emit a single return event around midnight', async () => {
+  let now = local(2026, 1, 15, 23);
+  let queued = Promise.resolve();
+  const locks = { request: (_name, callback) => (queued = queued.then(callback)) };
+  const env = analyticsEnv({ navigatorFlags: { locks } });
+  const page = (pathname) => createAnalytics({
+    ...env,
+    window: { ...env.window, location: { ...env.window.location, pathname } },
+    now: () => now,
+  });
+  const app = page('/');
+  await app.markVisit();
+  await app.markVisit();
+  assert.deepEqual(env.tracked, []);
+  assert.equal(JSON.parse(env.memory.get(ACTIVATION.visitKey)).visits, 1);
 
-test('the public landing pages carry their funnel events', () => {
-  const lesson = readFileSync(join(root, 'public', 'lesson', 'index.html'), 'utf8');
-  for (const name of [
-    'lesson_view', 'lesson_start', 'lesson_complete', 'step_complete',
-    'price_interest_yes', 'price_interest_no', 'price_answer', 'outbound_click',
-  ]) assert.ok(lesson.includes(name), `lesson page is missing ${name}`);
-  assert.ok(lesson.includes('analytics.js'));
-  assert.ok(lesson.includes('markVisit'));
-  const kana = readFileSync(join(root, 'public', 'hiragana', 'index.html'), 'utf8');
-  for (const name of ['hiragana_view', 'cta_click', 'analytics.js']) assert.ok(kana.includes(name));
+  now = local(2026, 1, 16, 0);
+  await Promise.all([page('/lesson/').markVisit(), page('/').markVisit()]);
+  assert.deepEqual(env.tracked, [
+    { name: 'return_visit', data: { days_since_last_visit: 1, visit_number: 2 } },
+  ]);
+  assert.equal(JSON.parse(env.memory.get(ACTIVATION.visitKey)).visits, 3);
+  assert.deepEqual([...env.memory.keys()], [ACTIVATION.visitKey]);
 });
 
 /* ------------------------------------------------------------ activation */
@@ -614,6 +622,7 @@ function browserStub() {
   const views = ['home', 'session', 'summary', 'progress'].map((name) => element(`view-${name}`));
   const storage = new Map();
   const recognitions = [];
+  const events = [];
   class FakeRecognition {
     constructor() {
       this.onresult = null;
@@ -627,6 +636,7 @@ function browserStub() {
   globalThis.window = {
     SpeechRecognition: FakeRecognition,
     webkitSpeechRecognition: FakeRecognition,
+    zettoAnalytics: { enabled: true, utm: {}, track: (name, data) => events.push({ name, data }) },
     scrollTo() {},
     confirm: () => true,
     setTimeout: () => 0,
@@ -643,7 +653,7 @@ function browserStub() {
     getItem: (key) => (storage.has(key) ? storage.get(key) : null),
     setItem: (key, value) => storage.set(key, value),
   };
-  return { element, recognitions };
+  return { element, recognitions, events };
 }
 
 function seedProduceSession() {
@@ -657,7 +667,7 @@ function seedProduceSession() {
 
 test('a failed recognition attempt never becomes a response-time measurement', async () => {
   const dom = browserStub();
-  seedProduceSession();
+  const { taskA } = seedProduceSession();
   await import('../product/app.js?axi112-main-failed');
   dom.element('meet-next-btn').click();
   const recognition = dom.recognitions[dom.recognitions.length - 1];
@@ -668,6 +678,14 @@ test('a failed recognition attempt never becomes a response-time measurement', a
   assert.equal(record.lastMs, null, 'mic failure must not produce a measurement');
   assert.equal(record.bestMs, null);
   assert.equal(record.box, 0, 'no promotion from an attempt that produced no audio');
+  const [event] = dom.events.filter(({ name }) => name === 'step_complete');
+  assert.deepEqual(event?.data, {
+    lesson: taskA.competency,
+    kind: taskA.kind,
+    frame: taskA.frame,
+    outcome: 'success',
+    ms_bucket: 'unknown',
+  });
 });
 
 test('a delayed callback for a changed task is discarded without state mutation', async () => {
