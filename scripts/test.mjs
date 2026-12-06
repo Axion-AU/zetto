@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +17,7 @@ import { analyticsFromWindow } from '../product/services/analytics.js';
 import { browserRecognitionProvider, typedRecognitionProvider } from '../product/services/speech-recognition.js';
 import { silentSynthesisProvider } from '../product/services/speech-synthesis.js';
 import { createStorage } from '../product/services/storage.js';
+import { createSessionMachine, PHASES } from '../product/domain/session.js';
 import {
   BOX_DAYS,
   DAY_MS,
@@ -311,14 +312,17 @@ test('stored state is validated against the curriculum', () => {
   assert.deepEqual(validateState({ version: 99, phrases: {} }, curriculum).phrases, {});
 });
 
-test('the page wires every element it asks for', () => {
+test('the page wires every element any module asks for', () => {
   const html = readFileSync(join(product, 'index.html'), 'utf8');
-  const app = readFileSync(join(product, 'app.js'), 'utf8');
+  const modules = readdirSync(product, { recursive: true })
+    .filter((name) => String(name).endsWith('.js'))
+    .map((name) => readFileSync(join(product, String(name)), 'utf8'));
   const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
-  const used = new Set([
-    ...[...app.matchAll(/\$\('([^']+)'\)/g)].map((match) => match[1]),
-    ...[...app.matchAll(/getElementById\('([^']+)'\)/g)].map((match) => match[1]),
-  ]);
+  const used = new Set();
+  for (const source of modules) {
+    for (const match of source.matchAll(/\$\('([^']+)'\)/g)) used.add(match[1]);
+    for (const match of source.matchAll(/getElementById\('([^']+)'\)/g)) used.add(match[1]);
+  }
   const missing = [...used].filter((id) => !ids.has(id));
   assert.deepEqual(missing, [], `missing ids: ${missing.join(', ')}`);
   const unused = ['summary-return'];
@@ -560,7 +564,7 @@ class FakeElement {
   setAttribute() {}
 }
 
-function browserStub() {
+function browserStub(options = {}) {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, new FakeElement(id));
@@ -588,6 +592,7 @@ function browserStub() {
     confirm: () => true,
     setTimeout: () => 0,
   };
+  if (options.location) globalThis.window.location = options.location;
   globalThis.document = {
     readyState: 'complete',
     getElementById: element,
@@ -773,4 +778,55 @@ test('a typed answer reaches the same scheduling path as speech', async () => {
   assert.equal(record.correct, 1, 'a typed match is recorded as a production');
   assert.equal(record.box, 0, 'no audio means no automatic promotion');
   assert.equal(record.lastMs, null, 'typed input has no audio measurement');
+});
+
+/* ------------------------------ AXI-115 session machine ------------------------------ */
+
+test('the session machine walks idle to summary with retrying inside the machine', () => {
+  const state = newState(BASE);
+  let captured = null;
+  const machine = createSessionMachine({
+    state,
+    curriculum,
+    lessons,
+    now: () => BASE,
+    hooks: {
+      listen: (attempt, cb) => { captured = { attempt, cb }; return { abort() {} }; },
+      startTimer: () => {},
+      stopTimer: () => 1200,
+    },
+  });
+  assert.equal(machine.snapshot().phase, 'idle');
+  assert.ok(PHASES.includes('listening'));
+  machine.begin();
+  assert.equal(machine.snapshot().phase, 'presenting');
+  machine.say();
+  assert.equal(machine.snapshot().phase, 'listening');
+  assert.equal(machine.snapshot().retrying, false);
+
+  const card = machine.activeCard();
+  captured.cb.onResult({ transcript: card.kana });
+  assert.equal(machine.snapshot().phase, 'feedback');
+  assert.equal(state.phrases[card.id].box, 1);
+
+  machine.next();
+  assert.equal(machine.snapshot().phase, 'presenting');
+  machine.retry();
+  assert.equal(machine.snapshot().retrying, true, 'retrying is machine state');
+  machine.said();
+  assert.equal(machine.snapshot().lastResult.outcome, 'fixed');
+  assert.equal(machine.snapshot().retrying, false);
+  machine.finish(true);
+  assert.equal(machine.snapshot().phase, 'summary');
+  assert.equal(state.sessions.length, 1);
+});
+
+test('window.Zetto is absent on a live origin and present behind the debug flag', async () => {
+  browserStub({ location: { hostname: 'axion-au.github.io', search: '' } });
+  await import('../product/app.js?axi115-live-gate');
+  assert.equal(window.Zetto, undefined, 'live visitors get no debug surface');
+
+  browserStub({ location: { hostname: 'axion-au.github.io', search: '?zetto_debug=1' } });
+  await import('../product/app.js?axi115-debug-flag');
+  assert.ok(window.Zetto, 'the acceptance browser can opt in');
 });
