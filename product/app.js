@@ -218,7 +218,8 @@ function render() {
 function setView(next) {
   if (view === 'session' && next !== 'session') machine.cancel();
   view = next;
-  for (const section of document.querySelectorAll('.view')) {
+  const sections = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.view'));
+  for (const section of sections) {
     section.hidden = section.id !== 'view-' + next;
   }
   window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });

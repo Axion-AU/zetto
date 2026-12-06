@@ -17,34 +17,44 @@ The live product is a static web app at **https://axion-au.github.io/zetto/** (a
 
 ## Run it locally
 
-Requires Node 20+ (no install step for the product).
+Requires Node 20+. The product itself needs no install; the developer checks install one dev-only tool (TypeScript).
 
 ```bash
-npm test            # 31 automated tests: scheduling, data, wiring, analytics, content truth
+npm test            # node --test: scheduling, evaluation, state, services, machine, wiring, content truth
 npm run build:web   # writes the static site to dist/
 python3 -m http.server 8000 --directory dist
 # open http://localhost:8000/
-node scripts/e2e.mjs # real-browser acceptance run (needs a Chrome binary)
+npm run test:e2e    # real-browser acceptance run (needs a Chrome binary)
+npm install         # only for the gates below: TypeScript, no runtime dependencies
+npm run lint        # zero-dependency syntax and import/hygiene checks
+npm run typecheck   # tsc --noEmit with checkJs over product/**/*.js
 ```
 
-The app is plain HTML, CSS, and ES modules. There is no bundler, no dependency install, and no build-time secret.
+The app is plain HTML, CSS, and ES modules. There is no bundler, no runtime dependency, and no build-time secret.
 
 ## Deploy
 
-Push to `main`. `.github/workflows/deploy.yml` runs the tests, builds `dist/` with `node scripts/build.mjs`, and publishes it with GitHub Pages. The product is copied to `dist/` and `dist/lesson/`; the standalone `public/lesson/` and `public/hiragana/` pages are copied over their paths. So `https://axion-au.github.io/zetto/`, `/zetto/lesson/` and `/zetto/hiragana/` all deploy from one build.
+Push to `main`. `.github/workflows/deploy.yml` gates the deploy on tests, lint, checked JavaScript, the browser acceptance suite, and `node scripts/build.mjs`; only then does it publish `dist/` with GitHub Pages. The product is copied to `dist/` and `dist/lesson/`; the standalone `public/lesson/` and `public/hiragana/` pages are copied over their paths. So `https://axion-au.github.io/zetto/`, `/zetto/lesson/` and `/zetto/hiragana/` all deploy from one build.
 
 ## Repository map
 
 | Path | What it is |
 | --- | --- |
-| `product/` | The shipped app: `index.html`, `app.js`, `activation.js`, `engine.js`, `curriculum.js`, `styles.css`, `analytics.js` |
+| `product/` | The shipped app: `index.html`, `app.js`, `styles.css`, `analytics.js`, `activation.js`, `curriculum.js`, `engine.js` (compatibility barrel) |
+| `product/domain/` | `learning.js` scheduling, `evaluation.js` speech matching, `state.js` validation/migration, `session.js` state machine |
+| `product/services/` | Replaceable speech recognition/synthesis, guarded storage, analytics facade |
+| `product/views/` | Home, session, summary and progress rendering |
+| `product/adapters/` | Adaptive Coach seam with the local box scheduler as the default adapter |
 | `public/` | Standalone landing pages deployed verbatim: the three-minute lesson and the hiragana guide |
 | `scripts/build.mjs` | Copies `product/` into `dist/` and `dist/lesson/`, then overlays `public/` |
-| `scripts/test.mjs` | Node test runner suite for the engine, data, analytics rules, content truth and DOM wiring |
+| `scripts/test.mjs` | Node test runner suite for domain rules, services, machine, data, analytics, content truth and DOM wiring |
+| `scripts/lint.mjs` | Zero-dependency syntax, import-target and hygiene checks |
 | `scripts/content-reference.mjs` | Reviewed kana/romaji truth that every shipped phrase is checked against |
 | `scripts/e2e.mjs` | Real-browser acceptance run against a built site or the live URL |
 | `docs/ANALYTICS.md` | Event dictionary, privacy controls, and measured-versus-inferred notes |
-| `app/`, `src/`, `docs/` | Earlier Expo/Gemini prototype and its research notes. Not built, not deployed. Kept for history. |
+| `docs/ADAPTIVE_COACH_ADAPTER.md` | The coach seam contract and what a real shared coach must provide |
+| `docs/STATE_AND_STORAGE.md` | Schema version, migration, session bound and the two-tab trade-off |
+| `docs/` | Earlier research and brand notes, not built or deployed |
 
 ## Limitations a real user would still hit
 

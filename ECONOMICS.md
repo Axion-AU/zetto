@@ -13,9 +13,11 @@ product does not exist and nobody has asked for it.**
 
 ## What the voice path actually costs
 
-Zetto uses the **Gemini Live API** via `src/hooks/useGeminiRealtime.ts`. There is no separate STT or
-TTS provider — audio goes in and comes out of one endpoint, which removes two line items most voice
-products carry.
+**Status note:** the shipped static app uses the browser's own speech recognition and synthesis
+behind replaceable provider interfaces (`product/services/`). It makes no paid speech call. The
+earlier Gemini Live prototype that these rates were worked for was removed from the working tree;
+its history remains in Git. The rates below are the research basis for a possible future provider,
+not a current cost.
 
 Verified rates, Gemini 3.8 Live and Gemini 4 Live, paid tier (identical):
 

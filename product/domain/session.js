@@ -37,11 +37,12 @@ export const PHASES = Object.freeze(['idle', 'presenting', 'listening', 'feedbac
  *   cancelListen?: () => void,
  *   startTimer?: () => void,
  *   stopTimer?: () => number,
+ *   onSummary?: () => void,
  * }} SessionHooks
  */
 
 /**
- * @param {{ state: any, curriculum: any, lessons?: any[], hooks?: SessionHooks, now?: () => number }} options
+ * @param {{ state: any, curriculum: any, lessons?: any[], hooks?: SessionHooks, coach?: any, now?: () => number }} options
  */
 export function createSessionMachine(options) {
   let state = options.state;

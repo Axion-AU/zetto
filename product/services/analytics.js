@@ -3,10 +3,12 @@
 // Everything else reads it through this module, so views never reach into a
 // global.
 
-// @typedef {{ enabled: boolean, excludedReason: string | null, utm: Record<string,string>, track: (name: string, props?: Record<string,unknown>) => void }} AnalyticsService
+/**
+ * @typedef {{ enabled: boolean, excludedReason: string | null, utm: Record<string,string>, track: (name: string, props?: Record<string,unknown>) => void }} AnalyticsService
+ */
 
 /**
- * @param {Window | undefined} win
+ * @param {any} win
  * @returns {AnalyticsService}
  */
 export function analyticsFromWindow(win = typeof window === 'undefined' ? undefined : window) {

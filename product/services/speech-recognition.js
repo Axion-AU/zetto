@@ -5,18 +5,19 @@
 // aborted. Two implementations ship: the browser recogniser, and a typed/silent
 // one that lets the same code path run where no recogniser exists.
 //
-// @typedef {{ transcript: string, typed?: boolean }} RecognitionResult
-// @typedef {{
-//   id: string,
-//   available: () => boolean,
-//   start: (handlers: { onResult: (r: RecognitionResult) => void, onError: (e: unknown) => void, onEnd: () => void, lang?: string }) => ({ abort: () => void }) | null,
-// }} RecognitionProvider
-// @typedef {{ abort: () => void }} RecognitionHandle
+/**
+ * @typedef {{ transcript: string, typed?: boolean }} RecognitionResult
+ * @typedef {{
+ *   id: string,
+ *   available: () => boolean,
+ *   start: (handlers: { onResult: (r: RecognitionResult) => void, onError: (e: unknown) => void, onEnd: () => void, lang?: string }) => ({ abort: () => void }) | null,
+ * }} RecognitionProvider
+ */
 
 /**
  * Browser speech recognition. Returns a provider even when the API is absent,
  * so callers can inspect `available()` instead of guarding window themselves.
- * @param {Window | undefined} win
+ * @param {any} win
  * @returns {RecognitionProvider}
  */
 export function browserRecognitionProvider(win = typeof window === 'undefined' ? undefined : window) {
@@ -118,7 +119,7 @@ export function typedRecognitionProvider() {
  * Pick the provider for this environment. A non-production `speech` override
  * lets the browser test inject a vendor or the typed provider without touching
  * views.
- * @param {{ speech?: RecognitionProvider, win?: Window | undefined }} options
+ * @param {{ speech?: RecognitionProvider, win?: any }} options
  * @returns {RecognitionProvider}
  */
 export function recognitionProvider(options = {}) {

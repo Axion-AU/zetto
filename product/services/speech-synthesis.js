@@ -2,10 +2,12 @@
 // Japanese voice gets a silent provider and the kana/romaji still carry the
 // lesson.
 
-// @typedef {{ available: () => boolean, voices: () => any[], cancel: () => void, speak: (text: string, opts?: { rate?: number, lang?: string, voice?: any }) => boolean, onChange: (cb: () => void) => void }} SynthesisProvider
+/**
+ * @typedef {{ available: () => boolean, voices: () => any[], cancel: () => void, speak: (text: string, opts?: { rate?: number, lang?: string, voice?: any }) => boolean, onChange: (cb: () => void) => void }} SynthesisProvider
+ */
 
 /**
- * @param {Window | undefined} win
+ * @param {any} win
  * @returns {SynthesisProvider}
  */
 export function browserSynthesisProvider(win = typeof window === 'undefined' ? undefined : window) {
@@ -54,7 +56,7 @@ export function silentSynthesisProvider() {
 }
 
 /**
- * @param {{ speech?: SynthesisProvider, win?: Window | undefined }} options
+ * @param {{ speech?: SynthesisProvider, win?: any }} options
  * @returns {SynthesisProvider}
  */
 export function synthesisProvider(options = {}) {

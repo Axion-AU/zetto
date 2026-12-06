@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build web bundle
+    name: Build and gate web bundle
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -28,12 +28,26 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+
+      # Only dev-only TypeScript is installed; the product has no runtime deps.
+      - name: Install dev tooling
+        run: npm ci
 
       - name: Run automated tests
-        run: node --test scripts/test.mjs
+        run: npm test
+
+      - name: Lint product sources
+        run: npm run lint
+
+      - name: Check JavaScript types
+        run: npm run typecheck
 
       - name: Build static product
-        run: node scripts/build.mjs
+        run: npm run build
+
+      - name: Run browser acceptance suite
+        run: npm run test:e2e
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
