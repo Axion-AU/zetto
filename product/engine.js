@@ -23,7 +23,8 @@ import {
 } from './curriculum.js';
 
 export const STORAGE_KEY = 'zetto.v2';
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 3;
+export const MAX_SESSIONS = 50;
 
 export const BOX_DAYS = Object.freeze([0, 1, 3, 7, 16, 35]);
 export const MAX_BOX = BOX_DAYS.length - 1;
@@ -114,6 +115,7 @@ export function newState(now = Date.now()) {
     createdAt: now,
     skills: {},
     sessions: [],
+    sessionCount: 0,
     streak: { count: 0, last: null },
     active: null,
     settings: { voiceUri: null, rate: 0.9, neural: false },
@@ -602,7 +604,9 @@ export function finishSession(state, now = Date.now(), { completed = true } = {}
     stage: coachStage(state),
     byKind,
   };
+  state.sessionCount = Math.max(state.sessionCount || 0, state.sessions.length) + 1;
   state.sessions.push(session);
+  if (state.sessions.length > MAX_SESSIONS) state.sessions.splice(0, state.sessions.length - MAX_SESSIONS);
   state.active = null;
   if (completed) touchStreak(state, now);
   return session;
@@ -649,7 +653,7 @@ export function progression(state) {
     scenariosTotal: scenarios.length,
     due: dueCount(state),
     streak: (state.streak && state.streak.count) || 0,
-    sessions: state.sessions.length,
+    sessions: state.sessionCount,
   };
 }
 
@@ -689,6 +693,18 @@ function sanitizeSkill(rec) {
   };
 }
 
+function sanitizeSession(session) {
+  if (!session || !Array.isArray(session.tasks) || !Array.isArray(session.results)) return null;
+  return {
+    ...session,
+    endedAt: Number.isFinite(session.endedAt) ? session.endedAt : 0,
+    produced: Number.isSafeInteger(session.produced) && session.produced >= 0 ? session.produced : 0,
+    medianMs: Number.isFinite(session.medianMs) && session.medianMs >= 0 ? session.medianMs : null,
+    tasks: session.tasks.filter((task) => task && typeof task.key === 'string'),
+    results: session.results.filter((result) => result && typeof result.id === 'string'),
+  };
+}
+
 function migrateV1(raw, now) {
   const state = newState(now);
   const byId = new Map(phrases.map((phrase) => [phrase.id, phrase]));
@@ -710,16 +726,28 @@ function migrateV1(raw, now) {
   return state;
 }
 
-export function validateState(raw, now = Date.now()) {
-  if (!raw || typeof raw !== 'object') return newState(now);
+export function migrateState(raw, now = Date.now()) {
+  if (!raw || typeof raw !== 'object') return null;
   if (raw.version === 1) return migrateV1(raw, now);
-  if (raw.version !== STATE_VERSION) return newState(now);
+  if (raw.version === 2) return { ...raw, version: STATE_VERSION };
+  return raw.version === STATE_VERSION ? raw : null;
+}
+
+export function validateState(record, now = Date.now()) {
+  const raw = migrateState(record, now);
+  if (!raw) return newState(now);
   const state = newState(Number(raw.createdAt) || now);
   for (const [id, rec] of Object.entries(raw.skills || {})) {
     if (!/^(comp|lex|gram):/.test(id) || !rec || typeof rec !== 'object') continue;
     state.skills[id] = sanitizeSkill(rec);
   }
-  state.sessions = Array.isArray(raw.sessions) ? raw.sessions.filter((s) => s && typeof s === 'object') : [];
+  const sessions = Array.isArray(raw.sessions)
+    ? raw.sessions.map(sanitizeSession).filter(Boolean)
+    : [];
+  state.sessions = sessions.slice(-MAX_SESSIONS);
+  state.sessionCount = Number.isSafeInteger(raw.sessionCount)
+    ? Math.max(raw.sessionCount, sessions.length)
+    : sessions.length;
   state.streak = raw.streak && typeof raw.streak === 'object'
     ? { count: Number(raw.streak.count) || 0, last: raw.streak.last || null }
     : { count: 0, last: null };
@@ -736,7 +764,7 @@ export function validateState(raw, now = Date.now()) {
     if (tasks.length) {
       state.active = {
         tasks,
-        index: Math.max(0, Math.min(Number(active.index) || 0, tasks.length - 1)),
+        index: Math.max(0, Math.min(Math.trunc(Number(active.index)) || 0, tasks.length)),
         results: Array.isArray(active.results) ? active.results : [],
         startedAt: Number(active.startedAt) || now,
         lastResult: active.lastResult && typeof active.lastResult === 'object' ? active.lastResult : null,

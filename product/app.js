@@ -8,6 +8,7 @@ import {
 } from './curriculum.js';
 import { responseBucket } from './activation.js';
 import { DEBUG } from './build-flags.js';
+import { createProgressStorage } from './progress-storage.js';
 import { createSessionMachine } from './session.js';
 import { recognitionProvider } from './services/speech-recognition.js';
 import { synthesisProvider } from './services/speech-synthesis.js';
@@ -29,7 +30,6 @@ import {
   returnReason,
   speakableCount,
   stageProfile,
-  validateState,
   weeklyAudit,
 } from './engine.js';
 
@@ -56,7 +56,14 @@ const FRAME_TIP = new Map(
   curriculum.frames.map((frame) => [frame.id, (frame.instances[0] || {}).tip || ''])
 );
 
-let state = loadState();
+const progressLocks = window.navigator?.locks;
+const progressStorage = createProgressStorage({
+  storage: () => localStorage,
+  locks: progressLocks,
+  onChange: reloadProgress,
+});
+const loadedProgress = progressStorage.load();
+let state = loadedProgress.state;
 let view = 'home';
 let timerId = null;
 let timerStart = 0;
@@ -90,22 +97,31 @@ function stepCompletePayload(task, result) {
   };
 }
 
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return newState();
-    return validateState(JSON.parse(raw), Date.now());
-  } catch {
-    return newState();
-  }
+const PROGRESS_NOTICE = {
+  newer: 'This browser has progress from a newer version of Zetto. Your saved progress is protected. Reload to use the latest version.',
+  conflict: 'Progress changed in another tab. Zetto loaded the saved version. You can repeat this tab’s unsaved work.',
+  updated: 'Progress changed in another tab. Zetto loaded the latest saved version.',
+};
+
+function showProgressNotice(reason) {
+  const note = $('progress-note');
+  const messages = [];
+  if (reason) messages.push(PROGRESS_NOTICE[reason]);
+  if (!progressLocks) messages.push('Keep Zetto open in one tab to avoid conflicting progress saves in this browser.');
+  note.hidden = messages.length === 0;
+  note.textContent = messages.join(' ');
+}
+
+function reloadProgress(savedState, reason) {
+  state = savedState;
+  session.clear();
+  if (view === 'session' || view === 'summary') setView('home');
+  else render();
+  showProgressNotice(reason);
 }
 
 function save() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Private-mode storage can fail; the session still runs in memory.
-  }
+  progressStorage.save(state);
 }
 
 function setView(next) {
@@ -717,6 +733,11 @@ function wire() {
   $('back-home-btn').addEventListener('click', () => setView('home'));
   $('progress-reset-btn').addEventListener('click', resetProgress);
   $('home-reset-btn').addEventListener('click', resetProgress);
+
+  showProgressNotice(loadedProgress.newer ? 'newer' : null);
+  window.addEventListener?.('storage', (event) => {
+    if (event.key === STORAGE_KEY || event.key === null) progressStorage.refresh();
+  });
 
   if (synthesis.available()) {
     pickVoice();

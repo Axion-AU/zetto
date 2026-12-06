@@ -10,7 +10,7 @@ const debug = process.env.ZETTO_DEBUG === '1';
 const distName = debug ? 'dist-debug' : 'dist';
 const dist = join(root, distName);
 
-const required = ['index.html', 'privacy.html', 'app.js', 'activation.js', 'engine.js', 'curriculum.js', 'styles.css', 'analytics.js', 'session.js', 'services/speech-recognition.js', 'services/speech-synthesis.js', 'build-flags.js'];
+const required = ['index.html', 'privacy.html', 'app.js', 'activation.js', 'engine.js', 'curriculum.js', 'styles.css', 'analytics.js', 'session.js', 'progress-storage.js', 'services/speech-recognition.js', 'services/speech-synthesis.js', 'build-flags.js'];
 for (const file of required) {
   if (!existsSync(join(source, file))) {
     console.error(`build: missing product/${file}`);

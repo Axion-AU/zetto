@@ -1,3 +1,4 @@
+import './progress-storage-test.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAnalytics } from '../product/analytics.js';
