@@ -47,7 +47,7 @@
     <ol class="steps">
       <li><strong>You hear it.</strong> A Japanese voice says the phrase. Play it as often as you want, normal or slow.</li>
       <li><strong>You say it.</strong> The English meaning appears and the clock starts. You produce the Japanese out loud, not by tapping.</li>
-      <li><strong>You see the truth.</strong> Your time, what the browser heard, and the phrase. Fast answers move forward; slow ones stay put; misses return tomorrow.</li>
+      <li><strong>You see the truth.</strong> Your time, what the browser heard, and the phrase. A different word opens the fix. Fast answers move forward; slow ones stay put; misses return tomorrow.</li>
     </ol>
 
     <div class="rule"></div>
@@ -84,20 +84,18 @@
       <p class="timer" id="timer" aria-live="off">0.0s</p>
       <div class="row">
         <button class="primary" id="said-btn" type="button">I said it</button>
-        <button class="secondary" id="mic-btn" type="button">Check my voice</button>
-      </div>
-      <div class="row">
         <button class="ghost" id="reveal-btn" type="button">Show me the answer</button>
-        <button class="ghost" id="misheard-btn" type="button">The mic misheard me</button>
       </div>
-      <p class="small muted">The clock starts when the English appears. Speech checking works in Chrome and Edge; everywhere else, “I said it” is the honest signal.</p>
+      <button class="ghost" id="misheard-btn" type="button">The mic misheard me</button>
+      <p class="small muted" id="speech-status"></p>
     </div>
 
     <div class="card" id="recognition-block" hidden>
       <p class="meaning" id="heard-text"></p>
+      <p class="small" id="heard-diff"></p>
       <div class="row">
         <button class="secondary" id="heard-right-btn" type="button">That was me — it was right</button>
-        <button class="ghost" id="heard-wrong-btn" type="button">That was not me</button>
+        <button class="ghost" id="heard-wrong-btn" type="button">Not right — show me how</button>
         <button class="ghost" id="heard-misheard-btn" type="button">It misheard me</button>
       </div>
     </div>

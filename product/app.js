@@ -15,6 +15,7 @@ import {
   applyMiss,
   applyPractice,
   applySuccess,
+  checkTranscript,
   describeTime,
   dueCount,
   finishSession,
@@ -84,6 +85,8 @@ let timerStart = 0;
 let retrying = false;
 let lastSession = null;
 let lastHeard = null;
+let heardMs = null;
+let listening = false;
 let recognition = null;
 let voicesLoaded = false;
 let jaVoice = null;
@@ -263,6 +266,8 @@ function beginSession() {
   }
   retrying = false;
   lastHeard = null;
+  heardMs = null;
+  listening = false;
   save();
   trackEvent('lesson_start', { mode: 'mixed' });
   setView('session');
@@ -280,6 +285,8 @@ function startFocusedSession(lessonId) {
   if (!active) return;
   retrying = false;
   lastHeard = null;
+  heardMs = null;
+  listening = false;
   save();
   trackEvent('lesson_start', { mode: 'lesson', lesson: lessonId });
   setView('session');
@@ -329,12 +336,11 @@ function renderSession() {
     $('produce-block').hidden = false;
     $('prompt-en').textContent = card.en;
     if (!timerId) startTimer();
+    renderSpeechStatus();
   } else if (step === 'recognition') {
     stopTimer();
     $('recognition-block').hidden = false;
-    $('heard-text').textContent = lastHeard
-      ? `I heard: “${lastHeard.text}”. ${lastHeard.close ? 'That sounds close.' : 'That sounds different from the phrase.'}`
-      : 'The browser could not hear you. Use “I said it” instead.';
+    renderHeard(card);
   } else if (step === 'feedback') {
     stopTimer();
     $('feedback-block').hidden = false;
@@ -368,6 +374,36 @@ function setStep(step) {
   renderSession();
 }
 
+function hasRecognition() {
+  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+}
+
+function renderSpeechStatus() {
+  const note = $('speech-status');
+  if (listening) note.textContent = 'Listening… say the phrase now.';
+  else if (lastHeard && lastHeard.check && lastHeard.check.status === 'unavailable')
+    note.textContent = 'Speech check could not hear you. Use the buttons below.';
+  else if (hasRecognition())
+    note.textContent = 'Speech check runs automatically. You can also answer with the buttons.';
+  else note.textContent = 'Speech check is not available here. Use the buttons.';
+}
+
+function renderHeard(card) {
+  const check = lastHeard && lastHeard.check;
+  if (!check || check.status !== 'mismatch') {
+    $('heard-text').textContent = lastHeard
+      ? `I heard: “${lastHeard.text}”.`
+      : 'The browser could not hear you. Use “I said it” instead.';
+    $('heard-diff').textContent = '';
+    return;
+  }
+  $('heard-text').textContent = `I heard “${lastHeard.text}”. The phrase was “${card.kana}”.`;
+  const chunk = check.missing[0];
+  $('heard-diff').textContent = chunk
+    ? `The part that changed was “${chunk}”. That is a different phrase, not a timing issue.`
+    : 'That was a different phrase. Check the kana before you say it again.';
+}
+
 function onHear() {
   const card = activeCard();
   if (card) speak(card.kana, 0.9);
@@ -378,17 +414,46 @@ function onHearSlow() {
   if (card) speak(card.kana, 0.6);
 }
 
+function cancelRecognition() {
+  if (!recognition) return;
+  const current = recognition;
+  recognition = null;
+  listening = false;
+  current.onresult = null;
+  current.onerror = null;
+  current.onend = null;
+  try {
+    current.abort();
+  } catch {
+    // A recogniser that cannot stop is still harmless once its handlers are gone.
+  }
+}
+
+function takeMs() {
+  const elapsed = stopTimer();
+  if (heardMs != null) {
+    const value = heardMs;
+    heardMs = null;
+    return value;
+  }
+  return elapsed;
+}
+
 function onSay() {
-  const card = activeCard();
-  if (!card) return;
+  if (!activeCard()) return;
+  heardMs = null;
+  lastHeard = null;
+  listening = false;
   setStep('produce');
+  autoListen();
 }
 
 function onSaid() {
   const active = state.active;
   const card = activeCard();
   if (!active || !card) return;
-  const ms = stopTimer();
+  cancelRecognition();
+  const ms = takeMs();
   const now = Date.now();
   const before = state.phrases[card.id] || null;
   let result;
@@ -411,7 +476,8 @@ function onReveal() {
   const active = state.active;
   const card = activeCard();
   if (!active || !card) return;
-  const ms = stopTimer();
+  cancelRecognition();
+  const ms = takeMs();
   const now = Date.now();
   const before = state.phrases[card.id] || null;
   applyMiss(state, card.id, ms, now);
@@ -428,7 +494,8 @@ function onMisheard() {
   const active = state.active;
   const card = activeCard();
   if (!active || !card) return;
-  const ms = stopTimer();
+  cancelRecognition();
+  const ms = takeMs();
   const now = Date.now();
   const before = state.phrases[card.id] || null;
   applyHold(state, card.id, ms, now);
@@ -486,9 +553,13 @@ function renderRemediation(card) {
 function onRetry() {
   if (!state.active) return;
   retrying = true;
+  heardMs = null;
+  lastHeard = null;
+  listening = false;
   state.active.step = 'produce';
   save();
   renderSession();
+  autoListen();
 }
 
 function nextCard() {
@@ -517,6 +588,8 @@ function finishCurrent(completed) {
   lastSession = finishSession(state, Date.now(), { completed });
   retrying = false;
   lastHeard = null;
+  heardMs = null;
+  listening = false;
   save();
   trackEvent('lesson_complete', {
     completed: completed === true,
@@ -695,66 +768,57 @@ function dueLabel(rec, now) {
 
 /* ----------------------------------------------------------- recognition */
 
-function startRecognition() {
+// Speech checking starts with the clock, not behind another button. A clean
+// match moves straight to feedback; a different phrase stops at the comparison
+// so the learner sees the error and chooses how to treat it.
+function autoListen() {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const card = activeCard();
-  if (!Recognition || !card) {
-    lastHeard = null;
-    setStep('recognition');
-    return;
-  }
+  if (!Recognition || !card || listening) return;
   try {
-    recognition = new Recognition();
-    recognition.lang = 'ja-JP';
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-    $('mic-btn').disabled = true;
-    $('mic-btn').textContent = 'Listening…';
-    recognition.onresult = (event) => {
+    const current = new Recognition();
+    recognition = current;
+    current.lang = 'ja-JP';
+    current.interimResults = false;
+    current.maxAlternatives = 1;
+    let settled = false;
+    const clear = () => {
+      if (recognition === current) recognition = null;
+      listening = false;
+    };
+    current.onresult = (event) => {
+      if (settled) return;
+      settled = true;
       const text = event.results[0][0].transcript || '';
-      const close = roughMatch(text, card.kana) >= 0.6;
-      lastHeard = { text, close };
-      recognition = null;
-      resetMicButton();
-      setStep('recognition');
+      heardMs = stopTimer();
+      const check = checkTranscript(text, card);
+      lastHeard = { text, check };
+      clear();
+      if (check.status === 'match') onSaid();
+      else if (check.status === 'mismatch') setStep('recognition');
+      else renderSession();
     };
-    recognition.onerror = () => {
-      lastHeard = null;
-      recognition = null;
-      resetMicButton();
-      setStep('recognition');
+    current.onerror = () => {
+      if (settled) return;
+      settled = true;
+      heardMs = stopTimer();
+      lastHeard = { text: '', check: { status: 'unavailable' } };
+      clear();
+      renderSession();
     };
-    recognition.onend = () => {
-      recognition = null;
-      resetMicButton();
+    current.onend = () => {
+      clear();
+      if (!settled && view === 'session') renderSession();
     };
-    recognition.start();
+    listening = true;
+    renderSpeechStatus();
+    current.start();
   } catch {
-    lastHeard = null;
+    listening = false;
     recognition = null;
-    resetMicButton();
-    setStep('recognition');
+    lastHeard = { text: '', check: { status: 'unavailable' } };
+    renderSession();
   }
-}
-
-function resetMicButton() {
-  const button = $('mic-btn');
-  button.disabled = false;
-  button.textContent = 'Check my voice';
-}
-
-function roughMatch(a, b) {
-  const clean = (value) => String(value || '').replace(/[\s。、！？!?.,]/g, '');
-  const left = clean(a);
-  const right = clean(b);
-  if (!left || !right) return 0;
-  if (left.includes(right) || right.includes(left)) return 1;
-  const unique = new Set(right);
-  let common = 0;
-  for (const character of unique) {
-    if (left.includes(character)) common += 1;
-  }
-  return common / unique.size;
 }
 
 /* ----------------------------------------------------------------- wiring */
@@ -769,7 +833,6 @@ function wire() {
   $('say-btn').addEventListener('click', onSay);
   $('said-btn').addEventListener('click', onSaid);
   $('reveal-btn').addEventListener('click', onReveal);
-  $('mic-btn').addEventListener('click', startRecognition);
   $('misheard-btn').addEventListener('click', onMisheard);
   $('heard-right-btn').addEventListener('click', onSaid);
   $('heard-wrong-btn').addEventListener('click', onReveal);

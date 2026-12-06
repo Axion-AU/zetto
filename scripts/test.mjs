@@ -25,6 +25,7 @@ import {
   applyPractice,
   applySuccess,
   buildQueue,
+  checkTranscript,
   dateKey,
   describeTime,
   dueCount,
@@ -250,6 +251,45 @@ test('median and formatting behave', () => {
   assert.match(describeTime(1000), /Automatic/);
   assert.match(describeTime(5000), /not yet automatic/);
   assert.match(describeTime(9000), /assembled/);
+});
+
+test('a wrong content word is a mismatch and names the chunk that changed', () => {
+  const phrase = curriculum.phrases.find((item) => item.id === 'ask-5');
+  const result = checkTranscript('お茶をください', phrase);
+  assert.equal(result.status, 'mismatch');
+  assert.ok(result.missing.includes('お水を'), 'water was the word that changed');
+  assert.ok(!result.missing.includes('ください'), 'the shared tail is not the error');
+});
+
+test('a correct phrase is accepted across scripts, romaji and a dropped particle', () => {
+  const phrase = curriculum.phrases.find((item) => item.id === 'ask-5');
+  for (const heard of ['お水をください', 'おみずをください', 'お水ください', 'お水をください。', 'omizu o kudasai']) {
+    assert.equal(checkTranscript(heard, phrase).status, 'match', `${heard} should match`);
+  }
+});
+
+test('a neighbouring phrase and an unrelated phrase are both mismatches', () => {
+  const water = curriculum.phrases.find((item) => item.id === 'ask-5');
+  const thisOne = curriculum.phrases.find((item) => item.id === 'ask-2');
+  const neighbour = checkTranscript('それをください', thisOne);
+  assert.equal(neighbour.status, 'mismatch');
+  assert.ok(neighbour.missing.includes('これを'));
+  assert.equal(checkTranscript('駅はどこですか', water).status, 'mismatch');
+});
+
+test('no transcript is unavailable, never a match or a miss', () => {
+  const phrase = curriculum.phrases.find((item) => item.id === 'ask-5');
+  assert.equal(checkTranscript('', phrase).status, 'unavailable');
+  assert.equal(checkTranscript(null, phrase).status, 'unavailable');
+});
+
+test('the manual voice-check button is gone and the comparison surface exists', () => {
+  const html = readFileSync(join(product, 'index.html'), 'utf8');
+  const app = readFileSync(join(product, 'app.js'), 'utf8');
+  assert.doesNotMatch(html, /id="mic-btn"/);
+  assert.doesNotMatch(app, /mic-btn|roughMatch/);
+  assert.match(html, /id="speech-status"/);
+  assert.match(html, /id="heard-diff"/);
 });
 
 test('stored state is validated against the curriculum', () => {
