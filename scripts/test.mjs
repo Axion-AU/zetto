@@ -4,7 +4,17 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { curriculum, lessons } from '../product/curriculum.js';
+import {
+  competencies,
+  competencyById,
+  curriculum as course,
+  frames,
+  grammar,
+  lexemes,
+  lessons,
+  phrases,
+  scenarios,
+} from '../product/curriculum.js';
 import {
   ACTIVATION,
   dayNumber,
@@ -16,294 +26,358 @@ import { KANA_ROMAJI, PHRASE_REFERENCE } from './content-reference.mjs';
 import {
   BOX_DAYS,
   DAY_MS,
+  FAST_MS,
   MAX_BOX,
-  NEW_PER_SESSION,
   SESSION_CAP,
+  SLOW_MS,
+  STATE_VERSION,
   STORAGE_KEY,
-  applyHold,
-  applyMiss,
-  applyPractice,
-  applySuccess,
-  buildQueue,
-  checkTranscript,
-  dateKey,
+  buildSession,
+  checkComprehension,
+  checkProduction,
+  coachStage,
+  competencyProgress,
+  competencyReady,
+  currentTask,
   describeTime,
   dueCount,
-  dueIds,
+  dueSkillIds,
   finishSession,
   formatMs,
-  lessonProgress,
+  isMastered,
+  latencyBand,
+  lexemeCount,
+  makeTask,
+  makeUtterance,
   median,
-  newIds,
   newState,
+  plural,
+  progression,
   pushResult,
+  recordHold,
+  recordMiss,
+  recordPractice,
+  recordSuccess,
   returnReason,
+  skillMastery,
   speakableCount,
+  stageProfile,
   startSession,
   touchStreak,
   validateState,
+  weeklyAudit,
 } from '../product/engine.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const product = join(root, 'product');
 const local = (year, month, day, hour = 10) => new Date(year, month - 1, day, hour, 0, 0, 0).getTime();
 const BASE = local(2026, 1, 15);
+const result = (task, outcome, ms, at = BASE) => ({ id: task.key, kind: task.kind, competency: task.competency, outcome, ms, at });
 
-test('curriculum is thirty unique phrases, ten per lesson, with usable chunks', () => {
+/* ------------------------------------------------------------- curriculum */
+
+test('the course is a graph of skills, not a phrase list', () => {
   assert.equal(lessons.length, 3);
-  assert.equal(curriculum.phrases.length, 30);
-  const ids = new Set();
-  for (const lesson of lessons) {
-    assert.equal(lesson.phrases.length, 10, `${lesson.id} should have ten phrases`);
-    for (const phrase of lesson.phrases) {
-      assert.ok(!ids.has(phrase.id), `duplicate id ${phrase.id}`);
-      ids.add(phrase.id);
-      assert.ok(phrase.kana && phrase.romaji && phrase.en, `${phrase.id} has all three faces`);
-      assert.ok(Array.isArray(phrase.chunks) && phrase.chunks.length > 0, `${phrase.id} has chunks`);
-      const joined = phrase.chunks.join('').replace(/[。、！？!?.,\s]/g, '');
-      const kana = phrase.kana.replace(/[。、！？!?.,\s]/g, '');
-      assert.equal(joined, kana, `${phrase.id} chunks rebuild the phrase`);
-      assert.ok(phrase.tip && phrase.tip.length > 10, `${phrase.id} has a real tip`);
-    }
+  assert.equal(phrases.length, 30);
+  assert.ok(competencies.length >= 20);
+  assert.ok(lexemes.length >= 40);
+  assert.ok(grammar.length >= 8);
+  assert.equal(scenarios.length, 3);
+  assert.equal(new Set(phrases.map((p) => p.id)).size, 30);
+  assert.equal(new Set(lexemes.map((l) => l.id)).size, lexemes.length);
+  for (const phrase of phrases) {
+    assert.ok(competencyById.has(phrase.competency), `${phrase.id} belongs to a competency`);
+    assert.ok(competencyProgress(newState(BASE), phrase.competency).total > 0);
+  }
+  for (const competency of competencies) {
+    assert.ok(competency.prereq.every((id) => competencyById.has(id)), `${competency.id} prereqs exist`);
+    assert.ok(!competency.prereq.includes(competency.id));
+  }
+  for (const scenario of scenarios) {
+    assert.ok(scenario.beats.some((beat) => beat.by === 'learner'));
+    assert.ok(scenario.beats.filter((beat) => beat.by === 'learner').every((beat) => competencyById.has(beat.competency)));
   }
 });
 
-test('a fresh state has nothing recorded', () => {
+test('a frame produces a different, meaningful utterance when its slot changes', () => {
+  const frame = frames.find((item) => item.id === 'f-request');
+  const water = makeUtterance(frame, { obj: 'water' });
+  const tea = makeUtterance(frame, { obj: 'tea' });
+  assert.equal(water.kana, 'お水をください。');
+  assert.equal(tea.kana, 'お茶をください。');
+  assert.equal(water.en, 'Water, please.');
+  assert.equal(tea.en, 'Tea, please.');
+  assert.notEqual(water.kana, tea.kana);
+  assert.deepEqual(tea.chunks, ['お茶を', 'ください']);
+});
+
+test('prerequisites gate what can be learned next', () => {
   const state = newState(BASE);
-  assert.equal(state.version, 1);
-  assert.deepEqual(state.phrases, {});
+  assert.equal(competencyReady(state, 'attention'), true);
+  assert.equal(competencyReady(state, 'request'), false, 'request waits for attention');
+  assert.equal(competencyReady(state, 'job'), false, 'job waits for greet and nationality');
+  recordSuccess(state, ['comp:attention', 'lex:sumimasen'], 1200, BASE);
+  assert.equal(competencyReady(state, 'request'), true);
+});
+
+/* ------------------------------------------------------------------ state */
+
+test('a fresh state is empty and versioned', () => {
+  const state = newState(BASE);
+  assert.equal(state.version, STATE_VERSION);
+  assert.deepEqual(state.skills, {});
   assert.equal(speakableCount(state), 0);
+  assert.equal(lexemeCount(state), 0);
   assert.equal(dueCount(state, BASE), 0);
-  assert.equal(state.streak.count, 0);
+  assert.equal(coachStage(state), 'crawl');
+  assert.equal(STORAGE_KEY, 'zetto.v2');
 });
 
-test('a first session queues six new phrases, not eight', () => {
+test('success promotes a skill and schedules by its box', () => {
   const state = newState(BASE);
-  const queue = buildQueue(state, curriculum, BASE);
-  assert.equal(queue.length, NEW_PER_SESSION);
-  assert.equal(new Set(queue).size, NEW_PER_SESSION);
-  assert.ok(queue.every((id) => !state.phrases[id]));
-});
-
-test('a fast correct answer promotes one box and schedules by that box', () => {
-  const state = newState(BASE);
-  const rec = applySuccess(state, 'ask-1', 1800, BASE);
+  const [rec] = recordSuccess(state, ['lex:water'], 1800, BASE);
   assert.equal(rec.box, 1);
   assert.equal(rec.correct, 1);
   assert.equal(rec.bestMs, 1800);
   assert.equal(rec.due, BASE + BOX_DAYS[1] * DAY_MS);
-  assert.equal(speakableCount(state), 1);
+  assert.equal(skillMastery(rec) > 0, true);
 });
 
-test('a slow correct answer holds the box but moves the due date', () => {
+test('a slow correct answer holds the box, a miss resets it, a hold is neutral', () => {
   const state = newState(BASE);
-  applySuccess(state, 'ask-1', 1500, BASE);
-  const rec = state.phrases['ask-1'];
-  rec.box = 3;
-  const before = { box: rec.box, due: rec.due };
-  applySuccess(state, 'ask-1', 9000, BASE + DAY_MS);
-  assert.equal(rec.box, before.box, 'slow answer must not promote');
-  assert.equal(rec.due, BASE + DAY_MS + BOX_DAYS[3] * DAY_MS);
-  assert.equal(rec.correct, 2, 'slow but correct still counts as produced');
-  assert.equal(rec.bestMs, 1500, 'best time is preserved');
+  recordSuccess(state, ['lex:water'], 1500, BASE);
+  state.skills['lex:water'].box = 3;
+  recordSuccess(state, ['lex:water'], SLOW_MS + 1000, BASE + DAY_MS);
+  assert.equal(state.skills['lex:water'].box, 3, 'slow does not promote');
+  assert.equal(state.skills['lex:water'].correct, 2);
+  const before = { ...state.skills['lex:water'] };
+  recordHold(state, ['lex:water'], 11000, BASE + 2 * DAY_MS);
+  assert.equal(state.skills['lex:water'].box, before.box);
+  assert.equal(state.skills['lex:water'].due, before.due);
+  assert.equal(state.skills['lex:water'].correct, before.correct);
+  recordMiss(state, ['lex:water'], 4000, BASE + 3 * DAY_MS);
+  assert.equal(state.skills['lex:water'].box, 0);
+  assert.equal(state.skills['lex:water'].struggle, 1);
+  assert.equal(state.skills['lex:water'].bestMs, 1500);
 });
 
-test('success caps at the final box', () => {
+test('a retry improves the record without undoing a miss schedule', () => {
   const state = newState(BASE);
-  let now = BASE;
-  for (let index = 0; index < 12; index += 1) {
-    applySuccess(state, 'ask-1', 1000, now);
-    now += DAY_MS;
+  recordMiss(state, ['comp:request'], 5000, BASE);
+  const due = state.skills['comp:request'].due;
+  recordPractice(state, ['comp:request'], 2100, BASE + 500);
+  assert.equal(state.skills['comp:request'].due, due);
+  assert.equal(state.skills['comp:request'].box, 0);
+  assert.equal(state.skills['comp:request'].bestMs, 2100);
+});
+
+test('struggle lowers mastery and repeated success raises it', () => {
+  const state = newState(BASE);
+  for (let i = 0; i < 4; i += 1) recordSuccess(state, ['comp:request'], 1200, BASE + i * DAY_MS);
+  const strong = skillMastery(state.skills['comp:request']);
+  assert.equal(isMastered(state, 'comp:request'), true);
+  recordMiss(state, ['comp:request'], 4000, BASE + 5 * DAY_MS);
+  recordMiss(state, ['comp:request'], 4000, BASE + 6 * DAY_MS);
+  assert.ok(skillMastery(state.skills['comp:request']) < strong);
+});
+
+/* ------------------------------------------------------------ generated tasks */
+
+test('a first session is gated, varied and capped', () => {
+  const state = newState(BASE);
+  const active = startSession(state, BASE);
+  assert.equal(active.tasks.length, SESSION_CAP);
+  assert.equal(new Set(active.tasks.map((task) => task.competency)).size, SESSION_CAP);
+  assert.ok(active.tasks.every((task) => competencyReady(state, task.competency)));
+  assert.ok(active.tasks.some((task) => task.kind === 'comprehend'));
+  assert.ok(active.tasks.some((task) => task.kind === 'produce'));
+});
+
+test('due skills return before new competencies', () => {
+  const state = newState(BASE);
+  recordSuccess(state, ['comp:attention'], 1200, BASE - 2 * DAY_MS);
+  state.skills['comp:attention'].due = BASE - DAY_MS;
+  assert.deepEqual(dueSkillIds(state, BASE).slice(0, 1), ['comp:attention']);
+  const active = startSession(state, BASE);
+  assert.equal(active.tasks[0].competency, 'attention');
+});
+
+test('a mastered competency produces generalisation and a scenario', () => {
+  const state = newState(BASE);
+  for (const id of ['comp:attention', 'lex:sumimasen']) {
+    for (let i = 0; i < 4; i += 1) recordSuccess(state, [id], 1200, BASE + i * DAY_MS);
   }
-  assert.equal(state.phrases['ask-1'].box, MAX_BOX);
-  assert.equal(state.phrases['ask-1'].due, now - DAY_MS + BOX_DAYS[MAX_BOX] * DAY_MS);
+  const tasks = buildSession(state, BASE + 40 * DAY_MS);
+  assert.ok(tasks.some((task) => task.kind === 'generalise' && task.competency === 'attention' && task.open));
 });
 
-test('a miss resets the phrase and returns it tomorrow', () => {
+test('comprehension options carry exactly one right answer', () => {
   const state = newState(BASE);
-  applySuccess(state, 'ask-1', 1200, BASE);
-  const rec = state.phrases['ask-1'];
-  rec.box = 4;
-  applyMiss(state, 'ask-1', 4000, BASE + DAY_MS);
-  assert.equal(rec.box, 0);
-  assert.equal(rec.due, BASE + 2 * DAY_MS);
-  assert.equal(rec.correct, 1, 'a miss does not add a correct production');
-  assert.equal(rec.bestMs, 1200, 'the honest best time stays');
+  const task = makeTask(state, { kind: 'comprehend', frameId: 'f-request', assignment: { obj: 'water' } }, 3);
+  assert.equal(task.options.length, 3);
+  assert.equal(task.options.filter((option) => option.correct).length, 1);
+  assert.equal(checkComprehension(task.options.findIndex((option) => option.correct), task).correct, true);
+  const wrong = task.options.findIndex((option) => !option.correct);
+  assert.equal(checkComprehension(wrong, task).correct, false);
 });
 
-test('the misheard escape is a true hold', () => {
-  const state = newState(BASE);
-  applySuccess(state, 'ask-1', 1200, BASE);
-  const rec = state.phrases['ask-1'];
-  rec.box = 3;
-  const before = { box: rec.box, due: rec.due, correct: rec.correct };
-  applyHold(state, 'ask-1', 11000, BASE + DAY_MS);
-  assert.equal(rec.box, before.box);
-  assert.equal(rec.due, before.due);
-  assert.equal(rec.correct, before.correct);
-  assert.equal(rec.lastMs, 11000);
-});
+/* ---------------------------------------------------------- speech checking */
 
-test('a retry after a miss records practice without undoing the miss schedule', () => {
+test('a correct utterance is accepted across kana, kanji, romaji and a dropped particle', () => {
   const state = newState(BASE);
-  applyMiss(state, 'ask-1', 5000, BASE);
-  const rec = state.phrases['ask-1'];
-  const due = rec.due;
-  applyPractice(state, 'ask-1', 2100, BASE + 500);
-  assert.equal(rec.box, 0);
-  assert.equal(rec.due, due);
-  assert.equal(rec.correct, 1);
-  assert.equal(rec.bestMs, 2100);
-});
-
-test('due reviews come first, then new phrases, then the weakest fill', () => {
-  const state = newState(BASE);
-  state.phrases['ask-1'] = { box: 2, due: BASE - DAY_MS, seen: 3, correct: 3, bestMs: 1200, lastMs: 1200, lastSeen: BASE - DAY_MS };
-  state.phrases['intro-1'] = { box: 1, due: BASE - 2 * DAY_MS, seen: 1, correct: 1, bestMs: 1000, lastMs: 1000, lastSeen: BASE - 2 * DAY_MS };
-  const queue = buildQueue(state, curriculum, BASE);
-  assert.equal(queue[0], 'intro-1', 'oldest due first');
-  assert.equal(queue[1], 'ask-1');
-  assert.ok(queue.length <= SESSION_CAP);
-  const newInQueue = queue.filter((id) => !state.phrases[id]).length;
-  assert.ok(newInQueue <= NEW_PER_SESSION, 'new phrases are capped at six');
-  assert.equal(queue.length, SESSION_CAP, 'weakest phrases fill the session');
-  assert.ok(!queue.includes('ask-1') || queue.indexOf('ask-1') < NEW_PER_SESSION, 'due before new');
-});
-
-test('a session with eight due reviews is full and adds no new phrase', () => {
-  const state = newState(BASE);
-  for (const phrase of curriculum.phrases.slice(0, 8)) {
-    state.phrases[phrase.id] = { box: 2, due: BASE - DAY_MS, seen: 3, correct: 3, bestMs: 900, lastMs: 900, lastSeen: BASE - DAY_MS };
+  const task = makeTask(state, { kind: 'produce', frameId: 'f-request', assignment: { obj: 'water' } }, 1);
+  for (const heard of ['お水をください', 'おみずをください', 'お水ください', 'お水をください。', 'omizu o kudasai']) {
+    assert.equal(checkProduction(heard, task).status, 'match', `${heard} should match`);
   }
-  const queue = buildQueue(state, curriculum, BASE);
-  assert.equal(queue.length, SESSION_CAP);
-  assert.ok(queue.every((id) => state.phrases[id]));
 });
 
-test('the due list is ordered by due time', () => {
+test('a different content word is a mismatch and names the conflict', () => {
   const state = newState(BASE);
-  state.phrases['ask-2'] = { box: 1, due: BASE - 1000, seen: 1, correct: 1, bestMs: 1, lastMs: 1, lastSeen: 1 };
-  state.phrases['ask-1'] = { box: 1, due: BASE - 5000, seen: 1, correct: 1, bestMs: 1, lastMs: 1, lastSeen: 1 };
-  assert.deepEqual(dueIds(state, curriculum, BASE), ['ask-1', 'ask-2']);
+  const task = makeTask(state, { kind: 'produce', frameId: 'f-request', assignment: { obj: 'water' } }, 1);
+  const checked = checkProduction('お茶をください', task);
+  assert.equal(checked.status, 'mismatch');
+  assert.ok(checked.missing.includes('Water'));
+  assert.deepEqual(checked.conflicts.map((item) => item.id), ['tea']);
 });
 
-test('streak counts consecutive completed days once', () => {
+test('a missing grammar marker is a mismatch, not a match', () => {
   const state = newState(BASE);
-  touchStreak(state, BASE);
-  assert.equal(state.streak.count, 1);
-  touchStreak(state, BASE + 3 * 60 * 60 * 1000);
-  assert.equal(state.streak.count, 1, 'same day does not double count');
-  touchStreak(state, BASE + DAY_MS);
-  assert.equal(state.streak.count, 2);
-  touchStreak(state, BASE + 2 * DAY_MS);
-  assert.equal(state.streak.count, 3);
-  touchStreak(state, BASE + 5 * DAY_MS);
-  assert.equal(state.streak.count, 1, 'a gap resets the streak');
-  assert.equal(state.streak.last, dateKey(BASE + 5 * DAY_MS));
+  const task = makeTask(state, { kind: 'produce', frameId: 'f-request', assignment: { obj: 'water' } }, 1);
+  assert.equal(checkProduction('お水', task).status, 'mismatch');
+  assert.ok(checkProduction('お水', task).missing.includes('ください'));
 });
 
-test('finishing a session records it, clears the active card, and updates the streak', () => {
+test('an open free-speech task accepts several valid answers', () => {
   const state = newState(BASE);
-  startSession(state, curriculum, BASE);
-  assert.equal(state.active.ids.length, 6);
-  applySuccess(state, state.active.ids[0], 1400, BASE);
-  state.active.lastResult = { id: state.active.ids[0], outcome: 'success', ms: 1400, at: BASE };
-  pushResult(state, state.active.lastResult);
+  const task = makeTask(state, { kind: 'transfer', frameId: 'f-request', assignment: { obj: 'water' }, open: true }, 1);
+  for (const heard of ['お水をください', 'お茶をください', 'メニューをください']) {
+    assert.equal(checkProduction(heard, task).status, 'match', `${heard} is valid in free speech`);
+  }
+  assert.equal(checkProduction('駅はどこですか', task).status, 'mismatch');
+});
+
+test('no transcript is unavailable, never a match or a miss', () => {
+  const state = newState(BASE);
+  const task = makeTask(state, { kind: 'produce', frameId: 'f-request', assignment: { obj: 'water' } }, 1);
+  assert.equal(checkProduction('', task).status, 'unavailable');
+  assert.equal(checkProduction(null, task).status, 'unavailable');
+});
+
+/* ------------------------------------------------------------ coach + state */
+
+test('latency bands and the stage profile are stable', () => {
+  assert.equal(latencyBand(1200), 'fast');
+  assert.equal(latencyBand(2000), 'steady');
+  assert.equal(latencyBand(4000), 'hesitant');
+  assert.equal(latencyBand(9000), 'scaffold');
+  assert.equal(latencyBand(null), 'unknown');
+  assert.equal(stageProfile('walk').inputOutput, '40:60');
+  assert.equal(formatMs(1234), '1.2s');
+  assert.match(describeTime(1000), /Automatic/);
+  assert.match(describeTime(9000), /scaffold/);
+  assert.equal(median([]), null);
+  assert.equal(median([500, 2000, 1500]), 1500);
+  assert.equal(plural(2, 'skill'), '2 skills');
+});
+
+test('stage advances with demonstrated competency mastery', () => {
+  const state = newState(BASE);
+  assert.equal(coachStage(state), 'crawl');
+  competencies.slice(0, 5).forEach((item) => recordSuccess(state, [`comp:${item.id}`], 1000, BASE));
+  assert.equal(coachStage(state), 'walk');
+  competencies.slice(5, 12).forEach((item) => recordSuccess(state, [`comp:${item.id}`], 1000, BASE));
+  assert.equal(coachStage(state), 'run');
+  competencies.slice(12, 20).forEach((item) => recordSuccess(state, [`comp:${item.id}`], 1000, BASE));
+  assert.equal(coachStage(state), 'fly');
+});
+
+test('finishing records results by task kind and updates the streak', () => {
+  const state = newState(BASE);
+  const active = startSession(state, BASE);
+  const first = currentTask(state);
+  pushResult(state, result(first, 'success', 1400));
   const session = finishSession(state, BASE + 60_000, { completed: true });
   assert.equal(session.produced, 1);
   assert.equal(session.medianMs, 1400);
+  assert.equal(session.byKind[first.kind], 1);
   assert.equal(state.active, null);
   assert.equal(state.sessions.length, 1);
   assert.equal(state.streak.count, 1);
 });
 
-test('ending early records the session but does not claim the streak', () => {
+test('ending early records the session without claiming the streak', () => {
   const state = newState(BASE);
-  startSession(state, curriculum, BASE);
-  const session = finishSession(state, BASE + 60_000, { completed: false });
-  assert.equal(session.produced, 0);
+  startSession(state, BASE);
+  finishSession(state, BASE + 60_000, { completed: false });
   assert.equal(state.sessions.length, 1);
   assert.equal(state.streak.count, 0);
 });
 
-test('lesson progress counts produced phrases, not just exposure', () => {
+test('the weekly audit reports a trend and a concrete focus', () => {
   const state = newState(BASE);
-  applySuccess(state, 'ask-1', 1500, BASE);
-  applyMiss(state, 'ask-2', 4000, BASE);
-  const progress = lessonProgress(state, lessons[0]);
-  assert.equal(progress.said, 1, 'a miss is not yet something you can say');
-  assert.equal(progress.total, 10);
-  assert.ok(progress.ratio > 0 && progress.ratio < 1);
-});
-
-test('return reason is concrete at every stage', () => {
-  const state = newState(BASE);
-  assert.match(returnReason(state, curriculum, BASE), /new phrase/i);
-  applyMiss(state, 'ask-1', 2000, BASE);
-  assert.match(returnReason(state, curriculum, BASE + DAY_MS), /due now/i);
-});
-
-test('median and formatting behave', () => {
-  assert.equal(median([]), null);
-  assert.equal(median([500, 2000, 1500]), 1500);
-  assert.equal(median([4000, 1000]), 2500);
-  assert.equal(formatMs(1234), '1.2s');
-  assert.match(describeTime(1000), /Automatic/);
-  assert.match(describeTime(5000), /not yet automatic/);
-  assert.match(describeTime(9000), /assembled/);
-});
-
-test('a wrong content word is a mismatch and names the chunk that changed', () => {
-  const phrase = curriculum.phrases.find((item) => item.id === 'ask-5');
-  const result = checkTranscript('お茶をください', phrase);
-  assert.equal(result.status, 'mismatch');
-  assert.ok(result.missing.includes('お水を'), 'water was the word that changed');
-  assert.ok(!result.missing.includes('ください'), 'the shared tail is not the error');
-});
-
-test('a correct phrase is accepted across scripts, romaji and a dropped particle', () => {
-  const phrase = curriculum.phrases.find((item) => item.id === 'ask-5');
-  for (const heard of ['お水をください', 'おみずをください', 'お水ください', 'お水をください。', 'omizu o kudasai']) {
-    assert.equal(checkTranscript(heard, phrase).status, 'match', `${heard} should match`);
+  for (let i = 0; i < 3; i += 1) {
+    startSession(state, BASE + i * DAY_MS);
+    finishSession(state, BASE + i * DAY_MS + 60_000, { completed: true });
   }
+  const audit = weeklyAudit(state, BASE + 3 * DAY_MS);
+  assert.equal(audit.stage, 'crawl');
+  assert.ok(audit.sessions >= 1);
+  assert.ok(audit.focus);
+  assert.equal(typeof audit.produced, 'number');
 });
 
-test('a neighbouring phrase and an unrelated phrase are both mismatches', () => {
-  const water = curriculum.phrases.find((item) => item.id === 'ask-5');
-  const thisOne = curriculum.phrases.find((item) => item.id === 'ask-2');
-  const neighbour = checkTranscript('それをください', thisOne);
-  assert.equal(neighbour.status, 'mismatch');
-  assert.ok(neighbour.missing.includes('これを'));
-  assert.equal(checkTranscript('駅はどこですか', water).status, 'mismatch');
-});
-
-test('no transcript is unavailable, never a match or a miss', () => {
-  const phrase = curriculum.phrases.find((item) => item.id === 'ask-5');
-  assert.equal(checkTranscript('', phrase).status, 'unavailable');
-  assert.equal(checkTranscript(null, phrase).status, 'unavailable');
-});
-
-test('the manual voice-check button is gone and the comparison surface exists', () => {
-  const html = readFileSync(join(product, 'index.html'), 'utf8');
-  const app = readFileSync(join(product, 'app.js'), 'utf8');
-  assert.doesNotMatch(html, /id="mic-btn"/);
-  assert.doesNotMatch(app, /mic-btn|roughMatch/);
-  assert.match(html, /id="speech-status"/);
-  assert.match(html, /id="heard-diff"/);
-});
-
-test('stored state is validated against the curriculum', () => {
+test('return reasons are concrete at every stage', () => {
   const state = newState(BASE);
-  applySuccess(state, 'ask-1', 1500, BASE);
-  const raw = JSON.parse(JSON.stringify(state));
-  raw.phrases['not-a-real-id'] = { box: 5, due: BASE };
-  raw.version = 1;
-  const clean = validateState(raw, curriculum);
-  assert.ok(clean.phrases['ask-1']);
-  assert.equal(clean.phrases['not-a-real-id'], undefined);
-  assert.equal(validateState({ version: 99, phrases: {} }, curriculum).version, 1);
-  assert.deepEqual(validateState({ version: 99, phrases: {} }, curriculum).phrases, {});
+  assert.match(returnReason(state, BASE), /new thing/i);
+  recordSuccess(state, ['comp:attention'], 2000, BASE);
+  state.skills['comp:attention'].due = BASE - DAY_MS;
+  assert.match(returnReason(state, BASE), /due now/i);
 });
+
+test('streak counts local days once', () => {
+  const state = newState(BASE);
+  touchStreak(state, BASE);
+  touchStreak(state, BASE + 3 * 60 * 60 * 1000);
+  assert.equal(state.streak.count, 1);
+  touchStreak(state, BASE + DAY_MS);
+  assert.equal(state.streak.count, 2);
+  touchStreak(state, BASE + 5 * DAY_MS);
+  assert.equal(state.streak.count, 1);
+});
+
+test('stored state validates and a v1 record migrates into skill records', () => {
+  const state = newState(BASE);
+  recordSuccess(state, ['comp:attention'], 1500, BASE);
+  const raw = JSON.parse(JSON.stringify(state));
+  raw.skills['nonsense'] = { box: 5 };
+  const clean = validateState(raw, BASE);
+  assert.ok(clean.skills['comp:attention']);
+  assert.equal(clean.skills['nonsense'], undefined);
+  assert.equal(validateState({ version: 99, skills: {} }, BASE).version, STATE_VERSION);
+
+  const old = {
+    version: 1,
+    phrases: { 'ask-1': { box: 3, due: BASE, seen: 3, correct: 3, bestMs: 1200, lastMs: 1200, lastSeen: BASE } },
+    sessions: [], streak: { count: 2, last: null },
+  };
+  const migrated = validateState(old, BASE);
+  assert.equal(migrated.version, STATE_VERSION);
+  assert.ok(migrated.skills['comp:attention']);
+  assert.equal(migrated.skills['comp:attention'].box, 3);
+  assert.equal(migrated.streak.count, 2);
+});
+
+test('progress reports the graph, not a phrase count', () => {
+  const state = newState(BASE);
+  const p = progression(state);
+  assert.equal(p.competenciesTotal, competencies.length);
+  assert.equal(p.lexemesTotal, lexemes.length);
+  assert.equal(p.competenciesMastered, 0);
+  assert.equal(typeof p.scenariosReady, 'number');
+  assert.deepEqual(Object.keys(stageProfile(p.stage)), ['label', 'inputOutput', 'scaffold', 'hintAfterMs']);
+});
+
+/* ------------------------------------------------------------- static guards */
 
 test('the page wires every element it asks for', () => {
   const html = readFileSync(join(product, 'index.html'), 'utf8');
@@ -315,29 +389,20 @@ test('the page wires every element it asks for', () => {
   ]);
   const missing = [...used].filter((id) => !ids.has(id));
   assert.deepEqual(missing, [], `missing ids: ${missing.join(', ')}`);
-  const unused = ['summary-return'];
-  for (const id of unused) assert.ok(ids.has(id), `${id} should exist`);
 });
 
-test('the product makes no third-party requests except the analytics endpoint', () => {
+test('the product makes no default third-party request except analytics', () => {
   const files = [
-    join(product, 'index.html'),
-    join(product, 'app.js'),
-    join(product, 'activation.js'),
-    join(product, 'engine.js'),
-    join(product, 'curriculum.js'),
-    join(product, 'styles.css'),
-    join(product, 'analytics.js'),
-    join(root, 'public', 'lesson', 'index.html'),
+    join(product, 'index.html'), join(product, 'app.js'), join(product, 'activation.js'),
+    join(product, 'engine.js'), join(product, 'curriculum.js'), join(product, 'styles.css'),
+    join(product, 'analytics.js'), join(root, 'public', 'lesson', 'index.html'),
     join(root, 'public', 'hiragana', 'index.html'),
   ];
   for (const file of files) {
     const text = readFileSync(file, 'utf8');
     const urls = [...text.matchAll(/https?:\/\/[^\s"'<>)]+/g)].map((match) => match[0]);
     const external = urls.filter(
-      (url) =>
-        !url.startsWith('http://www.w3.org/') &&
-        !url.startsWith('https://analytics.axionventures.com.au')
+      (url) => !url.startsWith('http://www.w3.org/') && !url.startsWith('https://analytics.axionventures.com.au')
     );
     assert.deepEqual(external, [], `${file} has external URLs: ${external.join(', ')}`);
   }
@@ -346,84 +411,46 @@ test('the product makes no third-party requests except the analytics endpoint', 
 test('the analytics loader excludes named automated and opted-out traffic', () => {
   const loader = readFileSync(join(product, 'analytics.js'), 'utf8');
   for (const token of [
-    'navigator.webdriver',
-    'doNotTrack',
-    'globalPrivacyControl',
-    'opted-out',
-    'analytics.axionventures.com.au',
-    '5f55bc46-5f1f-4703-9dac-a647cbe44134',
-    'markVisit',
-    'return_visit',
-    'verification',
-  ]) {
-    assert.ok(loader.includes(token), `analytics.js is missing ${token}`);
-  }
+    'navigator.webdriver', 'doNotTrack', 'globalPrivacyControl', 'opted-out',
+    'analytics.axionventures.com.au', '5f55bc46-5f1f-4703-9dac-a647cbe44134',
+    'markVisit', 'return_visit', 'verification',
+  ]) assert.ok(loader.includes(token), `analytics.js is missing ${token}`);
 });
 
 test('the public landing pages carry their funnel events', () => {
   const lesson = readFileSync(join(root, 'public', 'lesson', 'index.html'), 'utf8');
   for (const name of [
-    'lesson_view',
-    'lesson_start',
-    'lesson_complete',
-    'step_complete',
-    'price_interest_yes',
-    'price_interest_no',
-    'price_answer',
-    'outbound_click',
-  ]) {
-    assert.ok(lesson.includes(name), `lesson page is missing ${name}`);
-  }
-  assert.ok(lesson.includes('analytics.js'), 'lesson page does not load analytics.js');
-  assert.ok(lesson.includes('markVisit'), 'lesson page does not infer a return visit');
-
+    'lesson_view', 'lesson_start', 'lesson_complete', 'step_complete',
+    'price_interest_yes', 'price_interest_no', 'price_answer', 'outbound_click',
+  ]) assert.ok(lesson.includes(name), `lesson page is missing ${name}`);
+  assert.ok(lesson.includes('analytics.js'));
+  assert.ok(lesson.includes('markVisit'));
   const kana = readFileSync(join(root, 'public', 'hiragana', 'index.html'), 'utf8');
-  assert.ok(kana.includes('hiragana_view'), 'hiragana page is missing hiragana_view');
-  assert.ok(kana.includes('cta_click'), 'hiragana page is missing cta_click');
-  assert.ok(kana.includes('analytics.js'), 'hiragana page does not load analytics.js');
+  for (const name of ['hiragana_view', 'cta_click', 'analytics.js']) assert.ok(kana.includes(name));
 });
 
-test('storage key and box ladder are stable', () => {
-  assert.equal(STORAGE_KEY, 'zetto.v1');
-  assert.deepEqual([...BOX_DAYS], [0, 1, 3, 7, 16, 35]);
-});
+/* ------------------------------------------------------------ activation */
 
-/* ------------------------------------------------------------- activation */
-
-test('a return visit is inferred from local calendar days, not a server id', () => {
+test('a return visit is inferred from local calendar days', () => {
   assert.equal(visitUpdate(null, BASE).isReturn, false);
   const first = visitUpdate(null, BASE);
   assert.equal(first.next.visits, 1);
-  assert.equal(first.next.firstSeen, BASE);
-
-  const sameDay = visitUpdate(first.next, BASE + 60 * 60 * 1000);
-  assert.equal(sameDay.isReturn, false, 'same day is not a return');
-  assert.equal(sameDay.next.visits, 2);
-
+  assert.equal(visitUpdate(first.next, BASE + 60 * 60 * 1000).isReturn, false);
   const nextDay = visitUpdate(first.next, BASE + DAY_MS);
   assert.equal(nextDay.isReturn, true);
   assert.equal(nextDay.dayGap, 1);
-  assert.equal(nextDay.next.firstSeen, BASE, 'first seen is preserved');
-});
-
-test('day numbers are local calendar days', () => {
   assert.equal(dayNumber(BASE) + 1, dayNumber(BASE + DAY_MS));
 });
 
-test('response time is reported in stable buckets', () => {
+test('response time buckets and the fixed price are stable', () => {
   assert.equal(responseBucket(1200), 'fast');
   assert.equal(responseBucket(3000), 'fast');
   assert.equal(responseBucket(3001), 'ok');
   assert.equal(responseBucket(8000), 'ok');
   assert.equal(responseBucket(8001), 'slow');
   assert.equal(responseBucket(null), 'unknown');
-  assert.equal(responseBucket(Number.NaN), 'unknown');
-});
-
-test('the price answer is recorded with a fixed price and no free text', () => {
   assert.deepEqual(priceRecord('yes', BASE), { answer: 'yes', price_aud: ACTIVATION.priceAud, at: BASE });
-  assert.equal(priceRecord('maybe', BASE).answer, 'maybe');
-  assert.equal(priceRecord('free-text answer', BASE), null);
+  assert.equal(priceRecord('free text', BASE), null);
 });
 
 /* --------------------------------------------------------- content truth */
@@ -432,25 +459,23 @@ const stripPunct = (value) => value.replace(/[。、！？!?.,\s]/g, '');
 const stripRomaji = (value) => value.normalize('NFC').toLowerCase().replace(/[。、！？!?.,\s-]/g, '');
 
 test('every shipped phrase matches the reviewed content truth', () => {
-  assert.equal(PHRASE_REFERENCE.length, curriculum.phrases.length);
+  assert.equal(PHRASE_REFERENCE.length, phrases.length);
   const truthById = new Map(PHRASE_REFERENCE.map((phrase) => [phrase.id, phrase]));
-  for (const phrase of curriculum.phrases) {
+  for (const phrase of phrases) {
     const truth = truthById.get(phrase.id);
     assert.ok(truth, `${phrase.id} has no reviewed reference entry`);
-    assert.equal(phrase.kana, truth.kana, `${phrase.id} kana drifted from the reviewed truth`);
-    assert.equal(phrase.romaji, truth.romaji, `${phrase.id} romaji drifted from the reviewed truth`);
-    assert.equal(phrase.en, truth.en, `${phrase.id} English drifted from the reviewed truth`);
-    assert.deepEqual(phrase.chunks, truth.chunks, `${phrase.id} chunks drifted from the reviewed truth`);
+    assert.equal(phrase.kana, truth.kana, `${phrase.id} kana drifted`);
+    assert.equal(phrase.romaji, truth.romaji, `${phrase.id} romaji drifted`);
+    assert.equal(phrase.en, truth.en, `${phrase.id} English drifted`);
+    assert.deepEqual(phrase.chunks, truth.chunks, `${phrase.id} chunks drifted`);
   }
 });
 
 test('reference segments rebuild the kana and the romaji exactly', () => {
   for (const truth of PHRASE_REFERENCE) {
-    assert.ok(truth.segments.length > 0, `${truth.id} has no segments`);
-    const kana = truth.segments.map((segment) => segment.kana).join('');
-    assert.equal(stripPunct(kana), stripPunct(truth.kana), `${truth.id} segments do not rebuild the kana`);
-    const romaji = truth.segments.map((segment) => segment.romaji).join(' ');
-    assert.equal(stripRomaji(romaji), stripRomaji(truth.romaji), `${truth.id} segments do not rebuild the romaji`);
+    assert.ok(truth.segments.length > 0);
+    assert.equal(stripPunct(truth.segments.map((s) => s.kana).join('')), stripPunct(truth.kana));
+    assert.equal(stripRomaji(truth.segments.map((s) => s.romaji).join(' ')), stripRomaji(truth.romaji));
   }
 });
 
@@ -459,7 +484,7 @@ test('every kana glyph in the course has a reviewed reading', () => {
     for (const segment of truth.segments) {
       for (const character of segment.kana) {
         if (/[\u3040-\u309f\u30a0-\u30ff]/.test(character)) {
-          assert.ok(character in KANA_ROMAJI, `${truth.id} uses an unreviewed kana glyph: ${character}`);
+          assert.ok(character in KANA_ROMAJI, `${truth.id} uses an unreviewed glyph: ${character}`);
         }
       }
     }

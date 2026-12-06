@@ -21,6 +21,7 @@ const dist = join(root, 'dist');
 const args = process.argv.slice(2);
 const urlArgIndex = args.indexOf('--url');
 const targetUrl = urlArgIndex >= 0 ? args[urlArgIndex + 1] : null;
+const speechMode = args.includes('--speech');
 
 function findChrome() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
@@ -256,41 +257,110 @@ async function main() {
       await waitFor("typeof window.umami === 'object' && typeof window.umami.track === 'function'", 20000);
     };
 
+    if (speechMode) {
+      await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `
+          window.__speechQueue = [];
+          window.SpeechRecognition = class {
+            constructor() { this.onresult = null; this.onerror = null; this.onend = null; }
+            start() {
+              const self = this;
+              setTimeout(() => {
+                const transcript = window.__speechQueue.shift();
+                if (transcript === undefined) {
+                  if (self.onerror) self.onerror({ error: 'no-speech' });
+                } else if (self.onresult) {
+                  self.onresult({ results: [[{ transcript }]] });
+                }
+                if (self.onend) self.onend({});
+              }, 30);
+            }
+            abort() {}
+          };
+        `,
+      });
+    }
+
     const navStarted = Date.now();
     await cdp.send('Page.navigate', { url: base });
     await waitFor("document.readyState === 'complete'");
     await waitFor("!!document.getElementById('start-btn')");
     await waitForAnalytics();
 
-    // Stranger path: no account, no email. One click makes a session, the next
-    // starts the timed production step.
-    await click('start-btn');
+    // Stranger path: no account, no email. One click builds an adaptive
+    // session of comprehension, production, generalisation and transfer tasks.
+    if (speechMode) {
+      await evaluate("document.querySelector('#lesson-list article:first-child button').click()");
+    } else {
+      await click('start-btn');
+    }
     await waitFor("!document.getElementById('meet-block').hidden");
-    await click('say-btn');
-    await waitFor("!document.getElementById('produce-block').hidden");
     const practiceAt = Date.now();
 
-    await sleep(120);
-    await click('said-btn');
-    await waitFor("!document.getElementById('feedback-block').hidden");
-
-    for (let step = 0; step < 10; step += 1) {
-      if (await evaluate("!document.getElementById('view-summary').hidden")) break;
-      await click('feedback-next-btn');
-      const inMeet = await evaluate("!document.getElementById('meet-block').hidden");
-      if (!inMeet) {
-        if (await evaluate("!document.getElementById('view-summary').hidden")) break;
-        await sleep(80);
-        continue;
+    const visible = (id) => evaluate(`!document.getElementById(${JSON.stringify(id)}).hidden`);
+    let answered = 0;
+    let wrongDone = false;
+    let wrongExpected = '';
+    let sawMismatch = false;
+    let mismatchText = '';
+    let fixedText = '';
+    for (let step = 0; step < 40; step += 1) {
+      if (await visible('view-summary')) break;
+      if (await visible('meet-block')) {
+        if (speechMode) {
+          const info = await evaluate("(() => { const t = window.Zetto.currentTask(); return t ? { kind: t.kind, open: t.open, kana: t.utterance.kana } : null; })()");
+          assert(info, 'no current task in speech mode');
+          let transcript = info.kana;
+          if (!wrongDone && info.kind === 'produce' && !info.open) {
+            transcript = info.kana.includes('お茶') ? 'お水をください' : 'お茶をください';
+            wrongExpected = info.kana;
+            wrongDone = true;
+          }
+          await evaluate(`window.__speechQueue = [${JSON.stringify(transcript)}]`);
+        }
+        await click('meet-next-btn');
+      } else if (await visible('comprehend-block')) {
+        const correct = await evaluate(
+          "(() => { const t = window.Zetto.currentTask(); return t ? t.options.findIndex((o) => o.correct) : -1; })()"
+        );
+        assert(correct >= 0, 'comprehension task has no correct option');
+        await evaluate(`document.querySelector('#option-list button[data-index="${correct}"]').click()`);
+        answered += 1;
+        await waitFor("!document.getElementById('feedback-block').hidden || !document.getElementById('remediate-block').hidden || !document.getElementById('view-summary').hidden");
+      } else if (await visible('produce-block')) {
+        if (speechMode) {
+          await waitFor("!document.getElementById('feedback-block').hidden || !document.getElementById('recognition-block').hidden || !document.getElementById('view-summary').hidden");
+          if (await visible('recognition-block')) {
+            sawMismatch = true;
+            mismatchText = await evaluate("document.getElementById('heard-diff').textContent");
+            await click('heard-wrong-btn');
+            await waitFor("!document.getElementById('remediate-block').hidden");
+            await evaluate(`window.__speechQueue = [${JSON.stringify(wrongExpected)}]`);
+            await click('retry-btn');
+            await waitFor("!document.getElementById('feedback-block').hidden");
+            fixedText = await evaluate("document.getElementById('feedback-title').textContent");
+          }
+        } else {
+          await sleep(40);
+          await click('said-btn');
+        }
+        answered += 1;
+        await waitFor("!document.getElementById('feedback-block').hidden || !document.getElementById('view-summary').hidden");
+      } else if (await visible('recognition-block')) {
+        await click('heard-right-btn');
+        answered += 1;
+        await waitFor("!document.getElementById('feedback-block').hidden");
+      } else if (await visible('feedback-block')) {
+        await click('feedback-next-btn');
+      } else if (await visible('remediate-block')) {
+        await click('moveon-btn');
+      } else {
+        await sleep(60);
       }
-      await click('say-btn');
-      await waitFor("!document.getElementById('produce-block').hidden");
-      await sleep(80);
-      await click('said-btn');
-      await waitFor("!document.getElementById('feedback-block').hidden || !document.getElementById('view-summary').hidden");
     }
     await waitFor("!document.getElementById('view-summary').hidden");
     const produced = await evaluate("document.getElementById('summary-produced').textContent");
+    assert(answered >= 6, `expected six answered skills, got ${answered}`);
 
     // Return visit: make the stored last-seen date yesterday, then reload.
     await evaluate(
@@ -320,14 +390,23 @@ async function main() {
     const missing = required.filter((name) => !events.includes(name));
     const badResponses = [...responses.entries()].filter(([, status]) => status >= 400);
 
-    assert(Number(produced) >= 6, `expected six produced phrases, got ${produced}`);
+    assert(Number(produced) >= 6, `expected six produced skills, got ${produced}`);
     assert(elapsed < 30000, `stranger path took ${elapsed}ms, expected under 30000ms`);
     assert(missing.length === 0, `missing events: ${missing.join(', ')} (saw ${events.join(', ')})`);
     assert(badResponses.length === 0, `collector returned an error: ${JSON.stringify(badResponses)}`);
+    if (speechMode) {
+      assert(wrongDone && sawMismatch, 'speech mode did not exercise a wrong-word mismatch');
+      assert(mismatchText.length > 0, 'the comparison did not name what changed');
+      assert(/Fixed/.test(fixedText), `retry did not report a fix: ${fixedText}`);
+    }
 
-    console.log('e2e: PASS');
+    console.log(`e2e${speechMode ? ' speech' : ''}: PASS`);
     console.log(`e2e: produced=${produced}`);
     console.log(`e2e: stranger path to first timed practice = ${elapsed}ms`);
+    if (speechMode) {
+      console.log(`e2e: mismatch comparison = ${mismatchText}`);
+      console.log(`e2e: retry feedback = ${fixedText}`);
+    }
     console.log(`e2e: events = ${events.join(', ')}`);
     console.log(`e2e: collector responses = ${JSON.stringify([...responses.entries()])}`);
   } finally {

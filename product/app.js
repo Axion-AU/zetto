@@ -1,4 +1,12 @@
-import { curriculum, lessons, phraseById } from './curriculum.js';
+import {
+  competencies,
+  competencyById,
+  curriculum,
+  framesByCompetency,
+  lessons,
+  scenarioById,
+  scenarios,
+} from './curriculum.js';
 import {
   ACTIVATION,
   responseBucket,
@@ -11,26 +19,33 @@ import {
   SESSION_CAP,
   SLOW_MS,
   STORAGE_KEY,
-  applyHold,
-  applyMiss,
-  applyPractice,
-  applySuccess,
-  checkTranscript,
+  checkComprehension,
+  checkProduction,
+  competencyProgress,
+  competencyReady,
+  currentTask,
   describeTime,
   dueCount,
   finishSession,
   formatMs,
-  isDue,
-  lessonProgress,
+  isMastered,
+  makeTask,
   median,
-  newIds,
   newState,
   plural,
+  progression,
   pushResult,
+  recordHold,
+  recordMiss,
+  recordPractice,
+  recordSuccess,
   returnReason,
+  skillIdsFor,
   speakableCount,
+  stageProfile,
   startSession,
   validateState,
+  weeklyAudit,
 } from './engine.js';
 
 const $ = (id) => document.getElementById(id);
@@ -41,13 +56,39 @@ const ANALYTICS = (typeof window !== 'undefined' && window.zettoAnalytics) || {
   track: () => {},
 };
 
+const KIND_LABEL = {
+  comprehend: 'Comprehension',
+  produce: 'Production',
+  generalise: 'Generalisation',
+  transfer: 'Transfer',
+};
+const TOPIC = { ask: 'ORDERING', intro: 'INTRODUCTIONS', around: 'GETTING AROUND' };
+
+const FRAME_TIP = new Map(
+  curriculum.frames.map((frame) => [frame.id, (frame.instances[0] || {}).tip || ''])
+);
+
+let state = loadState();
+let view = 'home';
+let phase = 'meet';
+let timerId = null;
+let timerStart = 0;
+let timerEl = null;
+let retrying = false;
+let lastSession = null;
+let lastHeard = null;
+let lastAnswer = null;
+let heardMs = null;
+let listening = false;
+let recognition = null;
+let voicesLoaded = false;
+let jaVoice = null;
+
 function trackEvent(name, props) {
   if (!ANALYTICS.enabled) return;
   ANALYTICS.track(name, Object.assign({}, ANALYTICS.utm, props || {}));
 }
 
-// Return is inferred from a local calendar day, not a server identity. Storage
-// can be blocked, in which case the visit is simply not counted as a return.
 function markVisit() {
   try {
     const raw = localStorage.getItem(ACTIVATION.visitKey);
@@ -61,41 +102,25 @@ function markVisit() {
       });
     }
   } catch {
-    // No storage, no inferred return. The lesson still runs.
+    // No storage, no inferred return.
   }
 }
 
-function trackStepComplete(card, result, before) {
-  const after = state.phrases[card.id] || null;
+function trackStepComplete(task, result) {
   trackEvent('step_complete', {
-    lesson: card.lesson,
-    phrase: card.id,
+    lesson: task.competency,
+    kind: task.kind,
+    frame: task.frame,
     outcome: result.outcome,
     ms_bucket: responseBucket(result.ms, FAST_MS, SLOW_MS),
-    phase: before && before.seen > 0 ? 'review' : 'new',
-    box_before: before ? before.box : 0,
-    box_after: after ? after.box : 0,
   });
 }
-
-let state = loadState();
-let view = 'home';
-let timerId = null;
-let timerStart = 0;
-let retrying = false;
-let lastSession = null;
-let lastHeard = null;
-let heardMs = null;
-let listening = false;
-let recognition = null;
-let voicesLoaded = false;
-let jaVoice = null;
 
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return newState();
-    return validateState(JSON.parse(raw), curriculum);
+    return validateState(JSON.parse(raw), Date.now());
   } catch {
     return newState();
   }
@@ -105,7 +130,7 @@ function save() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
-    // Private-mode storage can fail. The session still runs in memory.
+    // Private-mode storage can fail; the session still runs in memory.
   }
 }
 
@@ -131,10 +156,13 @@ function pickVoice() {
   if (!SPEECH) return;
   const voices = speechSynthesis.getVoices();
   if (voices.length) voicesLoaded = true;
+  const saved = state.settings && state.settings.voiceUri;
   jaVoice =
+    (saved && voices.find((voice) => voice.voiceURI === saved)) ||
     voices.find((voice) => /^ja[-_]JP/i.test(voice.lang)) ||
     voices.find((voice) => /^ja/i.test(voice.lang)) ||
     null;
+  if (jaVoice && state.settings) state.settings.voiceUri = jaVoice.voiceURI;
   updateVoiceNote();
 }
 
@@ -143,14 +171,12 @@ function updateVoiceNote() {
   if (!note) return;
   if (!SPEECH) {
     note.hidden = false;
-    note.textContent =
-      'This browser cannot speak Japanese. The kana and romaji still let you do the drill, but you will need to imagine the audio.';
+    note.textContent = 'This browser cannot speak Japanese. The kana and romaji still let you do the drill, but you will need to imagine the audio.';
     return;
   }
   if (voicesLoaded && !jaVoice) {
     note.hidden = false;
-    note.textContent =
-      'No Japanese voice is installed on this device. The kana and romaji still let you drill, but the audio model is silent.';
+    note.textContent = 'No Japanese voice is installed on this device. The kana and romaji still let you drill, but the audio model is silent.';
     return;
   }
   note.hidden = true;
@@ -170,28 +196,32 @@ function speak(text, rate = 0.9) {
   }
 }
 
+function speakCurrent(rate) {
+  const task = currentTask(state);
+  if (task) speak(task.utterance.kana, rate);
+}
+
 /* ------------------------------------------------------------------- home */
 
 function renderHome() {
-  const known = speakableCount(state);
-  const due = dueCount(state);
-  const streak = (state.streak && state.streak.count) || 0;
-  const hasRecord = state.sessions.length > 0 || Object.keys(state.phrases).length > 0;
-
-  $('home-stats').hidden = !hasRecord;
-  $('stat-known').textContent = String(known);
-  $('stat-due').textContent = String(due);
-  $('stat-streak').textContent = String(streak);
-  $('home-return').textContent = returnReason(state, curriculum);
+  const p = progression(state);
+  $('home-stats').hidden = p.sessions === 0 && p.competenciesMastered === 0;
+  $('stat-known').textContent = String(p.competenciesMastered);
+  $('stat-lex').textContent = String(p.lexemesMastered);
+  $('stat-due').textContent = String(p.due);
+  $('stat-streak').textContent = String(p.streak);
+  $('home-stage-label').textContent = p.profile.label;
+  $('home-stage-detail').textContent =
+    `Listen ${p.profile.inputOutput.split(':')[0]}% · speak ${p.profile.inputOutput.split(':')[1]}% · ${p.profile.scaffold} scaffolding`;
+  $('home-return').textContent = returnReason(state);
 
   const active = state.active;
-  if (active && active.index < active.ids.length) {
-    $('start-btn').textContent = `Resume session (${active.results.length} of ${active.ids.length} done)`;
+  if (active && active.index < active.tasks.length) {
+    $('start-btn').textContent = `Resume session (${active.results.length} of ${active.tasks.length} done)`;
     $('resume-note').hidden = false;
-    $('resume-note').textContent =
-      'This session is saved in this browser. Resume at the card where you stopped.';
+    $('resume-note').textContent = 'This session is saved in this browser. Resume at the skill where you stopped.';
   } else {
-    $('start-btn').textContent = hasRecord ? "Start today's session" : 'Start a five-minute session';
+    $('start-btn').textContent = p.sessions ? "Start today's session" : 'Start a five-minute session';
     $('resume-note').hidden = true;
   }
 
@@ -203,11 +233,11 @@ function renderLessons() {
   const list = $('lesson-list');
   list.replaceChildren();
   for (const lesson of lessons) {
-    const progress = lessonProgress(state, lesson);
-    const fresh = lesson.phrases.filter((phrase) => {
-      const rec = state.phrases[phrase.id];
-      return !rec || rec.seen === 0;
-    }).length;
+    const total = lesson.competencies.length;
+    const mastered = lesson.competencies.filter((item) => isMastered(state, `comp:${item.id}`)).length;
+    const ready = lesson.competencies.filter(
+      (item) => competencyReady(state, item.id) && !isMastered(state, `comp:${item.id}`)
+    ).length;
 
     const article = document.createElement('article');
     article.className = 'lesson';
@@ -223,13 +253,13 @@ function renderLessons() {
     titleWrap.append(h3, sub);
     const pill = document.createElement('span');
     pill.className = 'pill';
-    pill.textContent = `${progress.said} / ${progress.total} said`;
+    pill.textContent = `${mastered} / ${total} skills`;
     head.append(titleWrap, pill);
 
     const bar = document.createElement('div');
     bar.className = 'bar';
     const fill = document.createElement('span');
-    fill.style.width = Math.round(progress.ratio * 100) + '%';
+    fill.style.width = total ? Math.round((mastered / total) * 100) + '%' : '0%';
     bar.append(fill);
 
     const foot = document.createElement('div');
@@ -237,9 +267,9 @@ function renderLessons() {
     const meta = document.createElement('span');
     meta.className = 'lesson-meta';
     const parts = [];
-    if (progress.due) parts.push(`${progress.due} due`);
-    if (fresh) parts.push(`${fresh} new`);
-    if (!progress.due && !fresh) parts.push('scheduled');
+    if (ready) parts.push(`${ready} ready`);
+    if (mastered) parts.push(`${mastered} mastered`);
+    if (!ready && !mastered) parts.push('locked by prerequisites');
     meta.textContent = parts.join(' · ');
     const button = document.createElement('button');
     button.type = 'button';
@@ -253,40 +283,67 @@ function renderLessons() {
   }
 }
 
+function resetSessionLocals() {
+  retrying = false;
+  lastHeard = null;
+  lastAnswer = null;
+  heardMs = null;
+  listening = false;
+  phase = 'meet';
+  cancelRecognition();
+}
+
 function beginSession() {
-  if (state.active && state.active.index < state.active.ids.length) {
-    retrying = state.active.step === 'produce' && state.active.lastResult != null;
+  if (state.active && state.active.index < state.active.tasks.length) {
+    phase = 'meet';
     setView('session');
     return;
   }
-  const active = startSession(state, curriculum, Date.now());
+  const active = startSession(state, Date.now());
   if (!active) {
-    $('home-return').textContent = 'No phrases are available right now.';
+    $('home-return').textContent = 'No skills are available right now.';
     return;
   }
-  retrying = false;
-  lastHeard = null;
-  heardMs = null;
-  listening = false;
+  resetSessionLocals();
   save();
-  trackEvent('lesson_start', { mode: 'mixed' });
+  trackEvent('lesson_start', { mode: 'adaptive' });
   setView('session');
 }
 
 function startFocusedSession(lessonId) {
-  if (state.active && state.active.index < state.active.ids.length) {
+  if (state.active && state.active.index < state.active.tasks.length) {
+    phase = 'meet';
     setView('session');
     return;
   }
   const lesson = lessons.find((item) => item.id === lessonId);
   if (!lesson) return;
-  const pool = { phrases: curriculum.phrases.filter((phrase) => phrase.lesson === lessonId) };
-  const active = startSession(state, pool, Date.now());
-  if (!active) return;
-  retrying = false;
-  lastHeard = null;
-  heardMs = null;
-  listening = false;
+  const now = Date.now();
+  const seed = (now / DAY_MS) | 0;
+  const tasks = [];
+  for (const item of lesson.competencies) {
+    if (tasks.length >= SESSION_CAP) break;
+    const frames = framesByCompetency.get(item.id) || [];
+    if (!frames.length) continue;
+    const frame = frames[seed % frames.length];
+    const assignment = {};
+    for (const [slot, options] of Object.entries(frame.slots)) {
+      assignment[slot] = options[(seed + tasks.length) % options.length];
+    }
+    const kind = tasks.length % 2 === 0 ? 'comprehend' : 'produce';
+    const task = makeTask(state, { kind, frameId: frame.id, assignment }, seed + tasks.length);
+    if (task) tasks.push(task);
+  }
+  if (!tasks.length) return;
+  state.active = {
+    tasks,
+    index: 0,
+    results: [],
+    startedAt: now,
+    lastResult: null,
+    seed,
+  };
+  resetSessionLocals();
   save();
   trackEvent('lesson_start', { mode: 'lesson', lesson: lessonId });
   setView('session');
@@ -294,70 +351,87 @@ function startFocusedSession(lessonId) {
 
 /* ---------------------------------------------------------------- session */
 
-function activeCard() {
-  const active = state.active;
-  if (!active) return null;
-  return phraseById.get(active.ids[active.index]) || null;
-}
-
 function renderSession() {
   const active = state.active;
   if (!active) {
     setView('home');
     return;
   }
-  if (active.index >= active.ids.length) {
+  if (active.index >= active.tasks.length) {
     finishCurrent(true);
     return;
   }
-  const card = activeCard();
-  if (!card) {
+  const task = currentTask(state);
+  if (!task) {
     finishCurrent(false);
     return;
   }
 
-  $('session-count').textContent = `${active.index + 1} of ${active.ids.length}`;
-  $('session-bar').style.width = Math.round((active.index / active.ids.length) * 100) + '%';
-  $('session-topic').textContent = card.topic;
+  $('session-count').textContent = `${active.index + 1} of ${active.tasks.length}`;
+  $('session-bar').style.width = Math.round((active.index / active.tasks.length) * 100) + '%';
+  const competency = competencyById.get(task.competency);
+  $('session-topic').textContent = task.beat && task.beat.scenario
+    ? task.beat.scenario
+    : TOPIC[competency ? competency.lesson : 'ask'] || '';
+  $('kind-pill').textContent = KIND_LABEL[task.kind] || 'Practice';
+  $('competency-title').textContent = competency ? competency.title : task.competency;
 
-  for (const block of ['meet-block', 'produce-block', 'recognition-block', 'feedback-block', 'remediate-block']) {
-    $(block).hidden = true;
-  }
+  const blocks = [
+    'meet-block', 'comprehend-block', 'produce-block',
+    'recognition-block', 'feedback-block', 'remediate-block',
+  ];
+  for (const block of blocks) $(block).hidden = true;
 
-  const step = active.step || 'meet';
-  if (step === 'meet') {
-    stopTimer();
-    $('meet-block').hidden = false;
-    $('meet-kana').textContent = card.kana;
-    $('meet-romaji').textContent = card.romaji;
-    $('meet-en').textContent = card.en;
-    $('meet-tip').textContent = card.tip;
-  } else if (step === 'produce') {
-    $('produce-block').hidden = false;
-    $('prompt-en').textContent = card.en;
-    if (!timerId) startTimer();
-    renderSpeechStatus();
-  } else if (step === 'recognition') {
-    stopTimer();
-    $('recognition-block').hidden = false;
-    renderHeard(card);
-  } else if (step === 'feedback') {
-    stopTimer();
-    $('feedback-block').hidden = false;
-    renderFeedback(active.lastResult);
-  } else if (step === 'remediate') {
-    stopTimer();
-    $('remediate-block').hidden = false;
-    renderRemediation(card);
+  if (phase === 'meet') renderMeet(task);
+  else if (phase === 'choose') renderChoose(task);
+  else if (phase === 'produce') renderProduce(task);
+  else if (phase === 'recognition') renderRecognition(task);
+  else if (phase === 'feedback') renderFeedback(active.lastResult, task);
+  else if (phase === 'remediate') renderRemediate(task);
+  else {
+    phase = 'meet';
+    renderMeet(task);
   }
 }
 
-function startTimer() {
+function staffLine(task) {
+  if (!task || !task.scenario || !task.beat) return '';
+  const scenario = scenarioById.get(task.scenario);
+  const beats = scenario ? scenario.beats : [];
+  const index = beats.findIndex((beat) => beat.by === 'learner' && beat.prompt === task.beat.prompt);
+  const staff = beats.slice(0, index < 0 ? beats.length : index).reverse().find((beat) => beat.by === 'staff');
+  return staff ? `${staff.kana} — ${staff.en}` : '';
+}
+
+function renderMeet(task) {
   stopTimer();
+  $('meet-block').hidden = false;
+  const utterance = task.utterance;
+  const showJapanese = task.kind !== 'transfer';
+  $('meet-kana').textContent = showJapanese ? utterance.kana : '';
+  $('meet-romaji').textContent = showJapanese ? utterance.romaji : '';
+  $('meet-en').textContent = task.kind === 'comprehend' ? '' : utterance.en;
+  $('meet-tip').textContent = FRAME_TIP.get(task.frame) || '';
+  const line = staffLine(task);
+  const scenario = $('meet-scenario');
+  scenario.hidden = !line;
+  scenario.textContent = line;
+  const prompt = $('meet-prompt');
+  prompt.hidden = task.kind !== 'transfer';
+  prompt.textContent = task.beat && task.beat.prompt ? task.beat.prompt : '';
+  $('meet-next-btn').textContent =
+    task.kind === 'comprehend' ? 'Show the choices'
+      : task.kind === 'transfer' ? 'Join the exchange'
+        : 'Now say it';
+}
+
+function startTimer(id) {
+  stopTimer();
+  timerEl = $(id);
   timerStart = performance.now();
-  $('timer').textContent = '0.0s';
+  if (timerEl) timerEl.textContent = '0.0s';
   timerId = setInterval(() => {
-    $('timer').textContent = formatMs(performance.now() - timerStart);
+    if (timerEl) timerEl.textContent = formatMs(performance.now() - timerStart);
   }, 100);
 }
 
@@ -367,11 +441,79 @@ function stopTimer() {
   return timerStart ? performance.now() - timerStart : 0;
 }
 
-function setStep(step) {
-  if (!state.active) return;
-  state.active.step = step;
+function takeMs() {
+  const elapsed = stopTimer();
+  if (heardMs != null) {
+    const value = heardMs;
+    heardMs = null;
+    return value;
+  }
+  return elapsed;
+}
+
+function setPhase(next) {
+  phase = next;
   save();
   renderSession();
+}
+
+function applyOutcome(outcome, task, ms, now) {
+  const ids = skillIdsFor(task.utterance);
+  if (outcome === 'success') recordSuccess(state, ids, ms, now);
+  else if (outcome === 'fixed') recordPractice(state, ids, ms, now);
+  else if (outcome === 'miss') recordMiss(state, ids, ms, now);
+  else recordHold(state, ids, ms, now);
+  return {
+    id: task.key,
+    kind: task.kind,
+    competency: task.competency,
+    outcome,
+    ms: Math.round(ms),
+    at: now,
+  };
+}
+
+function setResult(result, nextPhase) {
+  if (!state.active) return;
+  state.active.lastResult = result;
+  phase = nextPhase;
+  save();
+  trackStepComplete(currentTask(state), result);
+  renderSession();
+}
+
+function renderChoose(task) {
+  $('comprehend-block').hidden = false;
+  $('choose-kana').textContent = task.utterance.kana;
+  $('choose-romaji').textContent = task.utterance.romaji;
+  startTimer('choose-timer');
+  const list = $('option-list');
+  list.replaceChildren();
+  task.options.forEach((option, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary wide option';
+    button.textContent = option.text;
+    button.dataset.index = String(index);
+    button.addEventListener('click', () => onChoose(index, task));
+    list.append(button);
+  });
+}
+
+function onChoose(index, task) {
+  if (!state.active) return;
+  cancelRecognition();
+  const ms = takeMs();
+  const now = Date.now();
+  const check = checkComprehension(index, task);
+  const outcome = check.correct ? (retrying ? 'fixed' : 'success') : 'miss';
+  retrying = false;
+  if (check.correct) {
+    setResult(applyOutcome(outcome, task, ms, now), 'feedback');
+    return;
+  }
+  lastAnswer = { chosen: task.options[index].text, answer: check.answer };
+  setResult(applyOutcome('miss', task, ms, now), 'remediate');
 }
 
 function hasRecognition() {
@@ -380,7 +522,7 @@ function hasRecognition() {
 
 function renderSpeechStatus() {
   const note = $('speech-status');
-  if (listening) note.textContent = 'Listening… say the phrase now.';
+  if (listening) note.textContent = 'Listening… say it now.';
   else if (lastHeard && lastHeard.check && lastHeard.check.status === 'unavailable')
     note.textContent = 'Speech check could not hear you. Use the buttons below.';
   else if (hasRecognition())
@@ -388,30 +530,95 @@ function renderSpeechStatus() {
   else note.textContent = 'Speech check is not available here. Use the buttons.';
 }
 
-function renderHeard(card) {
+function renderProduce(task) {
+  $('produce-block').hidden = false;
+  $('prompt-en').textContent = task.kind === 'transfer' && task.beat
+    ? task.beat.prompt
+    : task.utterance.en;
+  $('produce-hint').textContent =
+    task.kind === 'generalise' ? 'Use words and patterns you already know. More than one answer is right.'
+      : task.kind === 'transfer' ? 'Respond inside the exchange. Say it in Japanese.'
+        : '';
+  if (!timerId) startTimer('timer');
+  renderSpeechStatus();
+}
+
+function renderRecognition(task) {
+  stopTimer();
+  $('recognition-block').hidden = false;
   const check = lastHeard && lastHeard.check;
+  const text = lastHeard ? lastHeard.text : '';
+  $('heard-text').textContent = text
+    ? `I heard “${text}”. The target was “${task.utterance.kana}”.`
+    : 'The browser could not hear you. Use the buttons below.';
   if (!check || check.status !== 'mismatch') {
-    $('heard-text').textContent = lastHeard
-      ? `I heard: “${lastHeard.text}”.`
-      : 'The browser could not hear you. Use “I said it” instead.';
-    $('heard-diff').textContent = '';
+    $('heard-diff').textContent = 'That was not a clear match. Check the kana before you try again.';
     return;
   }
-  $('heard-text').textContent = `I heard “${lastHeard.text}”. The phrase was “${card.kana}”.`;
-  const chunk = check.missing[0];
-  $('heard-diff').textContent = chunk
-    ? `The part that changed was “${chunk}”. That is a different phrase, not a timing issue.`
-    : 'That was a different phrase. Check the kana before you say it again.';
+  const missing = check.missing || [];
+  const conflicts = (check.conflicts || []).map((item) => item.label);
+  let diff = missing.length ? `Missing or different: ${missing.join(', ')}.` : 'That was a different thing.';
+  if (conflicts.length) diff += ` You may have said: ${conflicts.join(', ')}.`;
+  $('heard-diff').textContent = diff;
 }
 
-function onHear() {
-  const card = activeCard();
-  if (card) speak(card.kana, 0.9);
+function renderFeedback(result, task) {
+  stopTimer();
+  $('feedback-block').hidden = false;
+  const outcome = result ? result.outcome : 'success';
+  const ms = result ? result.ms : null;
+  if (outcome === 'hold') {
+    $('feedback-title').textContent = 'Held, not counted.';
+    $('feedback-time').textContent = '—';
+    $('feedback-quality').textContent = 'The schedule did not move. A misheard sentence is not a wrong one.';
+  } else if (outcome === 'fixed') {
+    $('feedback-title').textContent = 'Fixed on the retry.';
+    $('feedback-time').textContent = formatMs(ms);
+    $('feedback-quality').textContent = 'You said it. It still returns tomorrow, because the first attempt was missed.';
+  } else if (outcome === 'miss') {
+    $('feedback-title').textContent = 'Not yet.';
+    $('feedback-time').textContent = formatMs(ms);
+    $('feedback-quality').textContent = 'That one returns tomorrow. You can still hear it now.';
+  } else {
+    $('feedback-title').textContent = 'Said.';
+    $('feedback-time').textContent = formatMs(ms);
+    $('feedback-quality').textContent = describeTime(ms);
+  }
+  $('feedback-kana').textContent = task.utterance.kana;
+  $('feedback-romaji').textContent = task.utterance.romaji;
+  const profile = stageProfile(state.active ? state.active.tasks[state.active.index - 1]?.stage : null);
+  $('feedback-note').textContent =
+    outcome === 'hold'
+      ? 'Use “Next skill” and keep going. Nothing was lost.'
+      : `Working at ${profile.label}. ${profile.scaffold === 'none' ? 'No scaffold now — this is yours.' : 'Hear it once more before you move on.'}`;
+  const active = state.active;
+  $('feedback-next-btn').textContent =
+    active && active.index + 1 >= active.tasks.length ? 'Finish session' : 'Next skill';
 }
 
-function onHearSlow() {
-  const card = activeCard();
-  if (card) speak(card.kana, 0.6);
+function renderRemediate(task) {
+  stopTimer();
+  $('remediate-block').hidden = false;
+  $('remediate-kana').textContent = task.utterance.kana;
+  $('remediate-romaji').textContent = task.utterance.romaji;
+  const answer = $('remediate-answer');
+  if (lastAnswer) {
+    answer.hidden = false;
+    answer.textContent = `You chose “${lastAnswer.chosen}”. The meaning was “${lastAnswer.answer}”.`;
+  } else {
+    answer.hidden = true;
+    answer.textContent = '';
+  }
+  const list = $('chunk-list');
+  list.replaceChildren();
+  for (const chunk of task.utterance.chunks) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chunk';
+    button.textContent = chunk;
+    button.addEventListener('click', () => speak(chunk, 0.75));
+    list.append(button);
+  }
 }
 
 function cancelRecognition() {
@@ -425,154 +632,129 @@ function cancelRecognition() {
   try {
     current.abort();
   } catch {
-    // A recogniser that cannot stop is still harmless once its handlers are gone.
+    // A recogniser that cannot stop is harmless once its handlers are gone.
   }
 }
 
-function takeMs() {
-  const elapsed = stopTimer();
-  if (heardMs != null) {
-    const value = heardMs;
-    heardMs = null;
-    return value;
+function autoListen() {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const task = currentTask(state);
+  if (!Recognition || !task || listening) return;
+  try {
+    const current = new Recognition();
+    recognition = current;
+    current.lang = 'ja-JP';
+    current.interimResults = false;
+    current.maxAlternatives = 1;
+    let settled = false;
+    const clear = () => {
+      if (recognition === current) recognition = null;
+      listening = false;
+    };
+    current.onresult = (event) => {
+      if (settled) return;
+      settled = true;
+      const text = event.results[0][0].transcript || '';
+      heardMs = stopTimer();
+      const check = checkProduction(text, task);
+      lastHeard = { text, check };
+      clear();
+      if (check.status === 'match') onSaid();
+      else if (check.status === 'mismatch') setPhase('recognition');
+      else renderSession();
+    };
+    current.onerror = () => {
+      if (settled) return;
+      settled = true;
+      heardMs = stopTimer();
+      lastHeard = { text: '', check: { status: 'unavailable' } };
+      clear();
+      renderSession();
+    };
+    current.onend = () => {
+      clear();
+      if (!settled && view === 'session') renderSession();
+    };
+    listening = true;
+    renderSpeechStatus();
+    current.start();
+  } catch {
+    listening = false;
+    recognition = null;
+    lastHeard = { text: '', check: { status: 'unavailable' } };
+    renderSession();
   }
-  return elapsed;
 }
 
-function onSay() {
-  if (!activeCard()) return;
-  heardMs = null;
+function onMeetNext() {
+  const task = currentTask(state);
+  if (!task) return;
+  if (task.kind === 'comprehend') {
+    setPhase('choose');
+    return;
+  }
   lastHeard = null;
+  heardMs = null;
   listening = false;
-  setStep('produce');
+  setPhase('produce');
   autoListen();
 }
 
 function onSaid() {
-  const active = state.active;
-  const card = activeCard();
-  if (!active || !card) return;
+  const task = currentTask(state);
+  if (!task || !state.active) return;
   cancelRecognition();
   const ms = takeMs();
   const now = Date.now();
-  const before = state.phrases[card.id] || null;
-  let result;
-  if (retrying) {
-    applyPractice(state, card.id, ms, now);
-    result = { id: card.id, outcome: 'fixed', ms: Math.round(ms), at: now };
-    retrying = false;
-  } else {
-    applySuccess(state, card.id, ms, now);
-    result = { id: card.id, outcome: 'success', ms: Math.round(ms), at: now };
-  }
-  active.lastResult = result;
-  active.step = 'feedback';
-  save();
-  trackStepComplete(card, result, before);
-  renderSession();
+  const outcome = retrying ? 'fixed' : 'success';
+  retrying = false;
+  setResult(applyOutcome(outcome, task, ms, now), 'feedback');
 }
 
 function onReveal() {
-  const active = state.active;
-  const card = activeCard();
-  if (!active || !card) return;
+  const task = currentTask(state);
+  if (!task) return;
   cancelRecognition();
   const ms = takeMs();
-  const now = Date.now();
-  const before = state.phrases[card.id] || null;
-  applyMiss(state, card.id, ms, now);
-  const result = { id: card.id, outcome: 'miss', ms: Math.round(ms), at: now };
-  active.lastResult = result;
-  active.step = 'remediate';
   retrying = false;
-  save();
-  trackStepComplete(card, result, before);
-  renderSession();
+  setResult(applyOutcome('miss', task, ms, Date.now()), 'remediate');
 }
 
 function onMisheard() {
-  const active = state.active;
-  const card = activeCard();
-  if (!active || !card) return;
+  const task = currentTask(state);
+  if (!task) return;
   cancelRecognition();
   const ms = takeMs();
-  const now = Date.now();
-  const before = state.phrases[card.id] || null;
-  applyHold(state, card.id, ms, now);
-  const result = { id: card.id, outcome: 'hold', ms: Math.round(ms), at: now };
-  active.lastResult = result;
-  active.step = 'feedback';
   retrying = false;
-  save();
-  trackStepComplete(card, result, before);
-  renderSession();
-}
-
-function renderFeedback(result) {
-  const card = result ? phraseById.get(result.id) : activeCard();
-  if (!card) return;
-  const outcome = result ? result.outcome : 'success';
-  const ms = result ? result.ms : null;
-  if (outcome === 'hold') {
-    $('feedback-title').textContent = 'Held, not counted.';
-    $('feedback-time').textContent = '—';
-    $('feedback-quality').textContent =
-      'The schedule did not move. A misheard sentence is not a wrong one.';
-  } else if (outcome === 'fixed') {
-    $('feedback-title').textContent = 'Fixed on the retry.';
-    $('feedback-time').textContent = formatMs(ms);
-    $('feedback-quality').textContent = 'You said it. It still returns tomorrow, because the first attempt was missed.';
-  } else {
-    $('feedback-title').textContent = 'Said.';
-    $('feedback-time').textContent = formatMs(ms);
-    $('feedback-quality').textContent = describeTime(ms);
-  }
-  $('feedback-kana').textContent = card.kana;
-  $('feedback-romaji').textContent = card.romaji;
-  $('feedback-note').textContent =
-    outcome === 'hold' ? 'Use “Next phrase” and keep going. Nothing was lost.' : 'Hear it once more before you move on.';
-  $('feedback-next-btn').textContent =
-    state.active && state.active.index + 1 >= state.active.ids.length ? 'Finish session' : 'Next phrase';
-}
-
-function renderRemediation(card) {
-  $('remediate-kana').textContent = card.kana;
-  $('remediate-romaji').textContent = card.romaji;
-  const list = $('chunk-list');
-  list.replaceChildren();
-  for (const chunk of card.chunks) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'chunk';
-    button.textContent = chunk;
-    button.addEventListener('click', () => speak(chunk, 0.75));
-    list.append(button);
-  }
+  lastHeard = null;
+  setResult(applyOutcome('hold', task, ms, Date.now()), 'feedback');
 }
 
 function onRetry() {
   if (!state.active) return;
   retrying = true;
-  heardMs = null;
   lastHeard = null;
+  lastAnswer = null;
+  heardMs = null;
   listening = false;
-  state.active.step = 'produce';
+  const task = currentTask(state);
+  phase = task && task.kind === 'comprehend' ? 'choose' : 'produce';
   save();
   renderSession();
-  autoListen();
+  if (phase === 'produce') autoListen();
 }
 
 function nextCard() {
-  const active = state.active;
-  if (!active) return;
-  if (active.lastResult) pushResult(state, active.lastResult);
+  if (!state.active) return;
+  if (state.active.lastResult) pushResult(state, state.active.lastResult);
   save();
-  if (!state.active) {
-    setView('home');
+  if (!state.active || state.active.index >= state.active.tasks.length) {
+    finishCurrent(true);
     return;
   }
-  if (state.active.index >= state.active.ids.length) finishCurrent(true);
-  else renderSession();
+  phase = 'meet';
+  lastAnswer = null;
+  renderSession();
 }
 
 function endSession() {
@@ -581,20 +763,23 @@ function endSession() {
     return;
   }
   if (state.active.lastResult) pushResult(state, state.active.lastResult);
-  finishCurrent(state.active.index >= state.active.ids.length);
+  finishCurrent(state.active.index >= state.active.tasks.length);
 }
 
 function finishCurrent(completed) {
   lastSession = finishSession(state, Date.now(), { completed });
+  cancelRecognition();
   retrying = false;
   lastHeard = null;
+  lastAnswer = null;
   heardMs = null;
   listening = false;
+  phase = 'meet';
   save();
   trackEvent('lesson_complete', {
     completed: completed === true,
     produced: lastSession ? lastSession.produced : 0,
-    phrases: lastSession ? lastSession.phraseIds.length : 0,
+    skills: lastSession ? lastSession.tasks.length : 0,
     median_bucket: responseBucket(lastSession ? lastSession.medianMs : null, FAST_MS, SLOW_MS),
   });
   setView(lastSession ? 'summary' : 'home');
@@ -604,36 +789,42 @@ function finishCurrent(completed) {
 
 function renderSummary() {
   const session = lastSession || state.sessions[state.sessions.length - 1] || null;
-  $('summary-title').textContent = session && session.produced > 0
-    ? `You said ${plural(session.produced, 'phrase')}.`
+  const produced = session ? session.produced : 0;
+  $('summary-title').textContent = produced > 0
+    ? `You produced ${plural(produced, 'thing')} in Japanese.`
     : 'Session ended.';
-  $('summary-produced').textContent = session ? String(session.produced) : '0';
+  $('summary-produced').textContent = String(produced);
   $('summary-median').textContent = session && session.medianMs != null ? formatMs(session.medianMs) : '—';
   $('summary-due').textContent = String(dueCount(state));
-  $('summary-new').textContent = String(newIds(state, curriculum).length);
-  $('summary-return').textContent = returnReason(state, curriculum);
+  const p = progression(state);
+  $('summary-new').textContent = String(p.competenciesAvailable);
+  $('summary-stage').textContent = `Now at ${p.profile.label}: listen ${p.profile.inputOutput.split(':')[0]}%, speak ${p.profile.inputOutput.split(':')[1]}%, ${p.profile.scaffold} scaffolding.`;
+  const byKind = session ? session.byKind || {} : {};
+  $('summary-bykind').textContent = Object.keys(byKind).length
+    ? Object.entries(byKind).map(([kind, count]) => `${KIND_LABEL[kind] || kind} ${count}`).join(' · ')
+    : '';
+  $('summary-return').textContent = returnReason(state);
 
   const list = $('summary-list');
   list.replaceChildren();
   if (session) {
-    for (const id of session.phraseIds) {
-      const card = phraseById.get(id);
-      if (!card) continue;
-      const result = session.results.find((item) => item.id === id);
+    for (const task of session.tasks) {
+      const result = session.results.find((item) => item.id === task.key);
+      const competency = competencyById.get(task.competency);
       const row = document.createElement('li');
-      const kana = document.createElement('span');
-      kana.className = 'summary-kana';
-      kana.textContent = card.kana;
+      const name = document.createElement('span');
+      name.className = 'summary-kana';
+      name.textContent = competency ? competency.title : task.competency;
       const meta = document.createElement('span');
       meta.className = 'summary-meta';
-      meta.textContent = result
-        ? result.outcome === 'miss'
+      meta.textContent = !result
+        ? 'not reached'
+        : result.outcome === 'miss'
           ? 'missed · returns tomorrow'
           : result.outcome === 'hold'
             ? 'held · not counted'
-            : `${result.outcome === 'fixed' ? 'fixed' : 'said'} · ${formatMs(result.ms)}`
-        : 'not reached';
-      row.append(kana, meta);
+            : `${result.outcome === 'fixed' ? 'fixed' : 'said'} · ${formatMs(result.ms)}`;
+      row.append(name, meta);
       list.append(row);
     }
   }
@@ -642,12 +833,19 @@ function renderSummary() {
 /* -------------------------------------------------------------- progress */
 
 function renderProgress() {
-  $('progress-known').textContent = String(speakableCount(state));
-  $('progress-due').textContent = String(dueCount(state));
-  $('progress-streak').textContent = String((state.streak && state.streak.count) || 0);
-  $('progress-sessions').textContent = String(state.sessions.length);
+  const p = progression(state);
+  $('progress-stage').textContent = p.profile.label;
+  $('progress-stage-detail').textContent =
+    `Listen ${p.profile.inputOutput.split(':')[0]}% · speak ${p.profile.inputOutput.split(':')[1]}% · ${p.profile.scaffold} scaffolding · hint after ${p.profile.hintAfterMs}ms`;
+  $('progress-known').textContent = String(p.competenciesMastered);
+  $('progress-lex').textContent = String(p.lexemesMastered);
+  $('progress-due').textContent = String(p.due);
+  $('progress-streak').textContent = String(p.streak);
+  $('progress-sessions').textContent = String(p.sessions);
   renderTrend();
-  renderProgressLessons();
+  renderAudit();
+  renderSkillGraph();
+  renderScenarios();
 }
 
 function renderTrend() {
@@ -702,10 +900,37 @@ function renderTrend() {
   box.append(svg, caption);
 }
 
-function renderProgressLessons() {
+function skillLabel(id) {
+  const [prefix, key] = String(id).split(':');
+  if (prefix === 'comp') {
+    const item = competencyById.get(key);
+    return item ? item.title : key;
+  }
+  if (prefix === 'lex') {
+    const item = curriculum.lexemes.find((lexeme) => lexeme.id === key);
+    return item ? item.kana : key;
+  }
+  return key;
+}
+
+function renderAudit() {
+  const audit = weeklyAudit(state, Date.now());
+  const parts = [
+    `${plural(audit.sessions, 'session')} in the last seven days`,
+    `${plural(audit.produced, 'thing')} produced`,
+    audit.medianMs != null ? `median ${formatMs(audit.medianMs)}` : 'no median yet',
+  ];
+  if (typeof audit.trend === 'number') {
+    parts.push(audit.trend <= 0 ? `${formatMs(-audit.trend)} faster` : `${formatMs(audit.trend)} slower`);
+  }
+  let text = parts.join(' · ') + '.';
+  if (audit.focus) text += ` Focus: ${skillLabel(audit.focus)}.`;
+  $('audit-note').textContent = text;
+}
+
+function renderSkillGraph() {
   const wrap = $('progress-lessons');
   wrap.replaceChildren();
-  const now = Date.now();
   for (const lesson of lessons) {
     const section = document.createElement('section');
     section.className = 'progress-lesson';
@@ -713,111 +938,74 @@ function renderProgressLessons() {
     head.className = 'progress-lesson-head';
     const heading = document.createElement('h3');
     heading.textContent = lesson.title;
-    const progress = lessonProgress(state, lesson);
+    const mastered = lesson.competencies.filter((item) => isMastered(state, `comp:${item.id}`)).length;
     const count = document.createElement('span');
     count.className = 'pill';
-    count.textContent = `${progress.said} / ${progress.total}`;
+    count.textContent = `${mastered} / ${lesson.competencies.length}`;
     head.append(heading, count);
     section.append(head);
 
-    for (const phrase of lesson.phrases) {
-      const rec = state.phrases[phrase.id] || null;
+    for (const item of lesson.competencies) {
+      const progress = competencyProgress(state, item.id);
+      const ready = competencyReady(state, item.id);
+      const done = isMastered(state, `comp:${item.id}`);
       const row = document.createElement('div');
       row.className = 'phrase-row';
 
       const main = document.createElement('div');
       main.className = 'phrase-main';
-      const kana = document.createElement('span');
-      kana.className = 'phrase-kana';
-      kana.textContent = phrase.kana;
-      const en = document.createElement('span');
-      en.className = 'phrase-en';
-      en.textContent = phrase.en;
-      main.append(kana, en);
+      const name = document.createElement('span');
+      name.className = 'phrase-kana';
+      name.textContent = item.title;
+      const meaning = document.createElement('span');
+      meaning.className = 'phrase-en';
+      const blockers = item.prereq.filter((id) => !isMastered(state, `comp:${id}`));
+      meaning.textContent = done
+        ? 'can use it'
+        : ready
+          ? `ready · ${progress.mastered}/${progress.total} parts`
+          : `needs ${blockers.map(skillLabel).join(', ')}`;
+      main.append(name, meaning);
 
       const dots = document.createElement('div');
       dots.className = 'dots';
-      dots.setAttribute('aria-label', rec ? `Strength ${rec.box} of ${BOX_DAYS.length - 1}` : 'Not started');
-      for (let index = 0; index < BOX_DAYS.length; index += 1) {
+      dots.setAttribute('aria-label', `${progress.mastered} of ${progress.total} parts mastered`);
+      for (let index = 0; index < progress.total; index += 1) {
         const dot = document.createElement('span');
-        dot.className = 'dot' + (rec && index <= rec.box ? ' on' : '');
+        dot.className = 'dot' + (index < progress.mastered ? ' on' : '');
         dots.append(dot);
       }
-
-      const meta = document.createElement('div');
-      meta.className = 'phrase-meta';
-      meta.textContent = rec
-        ? `${rec.bestMs != null ? 'best ' + formatMs(rec.bestMs) : 'no time yet'} · ${dueLabel(rec, now)}`
-        : 'New';
-
-      row.append(main, dots, meta);
+      row.append(main, dots);
       section.append(row);
     }
     wrap.append(section);
   }
 }
 
-function dueLabel(rec, now) {
-  if (!rec || rec.seen === 0) return 'New';
-  if (rec.due == null) return 'Unscheduled';
-  if (rec.due <= now) return 'Due now';
-  const days = Math.ceil((rec.due - now) / DAY_MS);
-  if (days <= 1) return 'Tomorrow';
-  return `In ${days} days`;
-}
-
-/* ----------------------------------------------------------- recognition */
-
-// Speech checking starts with the clock, not behind another button. A clean
-// match moves straight to feedback; a different phrase stops at the comparison
-// so the learner sees the error and chooses how to treat it.
-function autoListen() {
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const card = activeCard();
-  if (!Recognition || !card || listening) return;
-  try {
-    const current = new Recognition();
-    recognition = current;
-    current.lang = 'ja-JP';
-    current.interimResults = false;
-    current.maxAlternatives = 1;
-    let settled = false;
-    const clear = () => {
-      if (recognition === current) recognition = null;
-      listening = false;
-    };
-    current.onresult = (event) => {
-      if (settled) return;
-      settled = true;
-      const text = event.results[0][0].transcript || '';
-      heardMs = stopTimer();
-      const check = checkTranscript(text, card);
-      lastHeard = { text, check };
-      clear();
-      if (check.status === 'match') onSaid();
-      else if (check.status === 'mismatch') setStep('recognition');
-      else renderSession();
-    };
-    current.onerror = () => {
-      if (settled) return;
-      settled = true;
-      heardMs = stopTimer();
-      lastHeard = { text: '', check: { status: 'unavailable' } };
-      clear();
-      renderSession();
-    };
-    current.onend = () => {
-      clear();
-      if (!settled && view === 'session') renderSession();
-    };
-    listening = true;
-    renderSpeechStatus();
-    current.start();
-  } catch {
-    listening = false;
-    recognition = null;
-    lastHeard = { text: '', check: { status: 'unavailable' } };
-    renderSession();
+function renderScenarios() {
+  const wrap = $('scenario-list');
+  wrap.replaceChildren();
+  for (const scenario of scenarios) {
+    const beats = scenario.beats.filter((beat) => beat.by === 'learner');
+    const open = beats.every((beat) => isMastered(state, `comp:${beat.competency}`));
+    const row = document.createElement('div');
+    row.className = 'phrase-row';
+    const main = document.createElement('div');
+    main.className = 'phrase-main';
+    const name = document.createElement('span');
+    name.className = 'phrase-kana';
+    name.textContent = scenario.title;
+    const meaning = document.createElement('span');
+    meaning.className = 'phrase-en';
+    meaning.textContent = open
+      ? 'open — all the parts are yours'
+      : `needs ${beats.filter((beat) => !isMastered(state, `comp:${beat.competency}`)).map((beat) => skillLabel(`comp:${beat.competency}`)).join(', ')}`;
+    main.append(name, meaning);
+    const pill = document.createElement('span');
+    pill.className = 'pill soft';
+    pill.textContent = open ? 'Ready' : `${beats.length} parts`;
+    row.append(main, pill);
+    wrap.append(row);
   }
 }
 
@@ -828,18 +1016,19 @@ function wire() {
   $('nav-progress').addEventListener('click', () => setView('progress'));
   $('brand-home').addEventListener('click', () => setView(state.active ? 'session' : 'home'));
 
-  $('hear-btn').addEventListener('click', onHear);
-  $('hear-slow-btn').addEventListener('click', onHearSlow);
-  $('say-btn').addEventListener('click', onSay);
+  $('hear-btn').addEventListener('click', () => speakCurrent((state.settings && state.settings.rate) || 0.9));
+  $('hear-slow-btn').addEventListener('click', () => speakCurrent(0.6));
+  $('meet-next-btn').addEventListener('click', onMeetNext);
+  $('choose-hear-btn').addEventListener('click', () => speakCurrent((state.settings && state.settings.rate) || 0.9));
   $('said-btn').addEventListener('click', onSaid);
   $('reveal-btn').addEventListener('click', onReveal);
   $('misheard-btn').addEventListener('click', onMisheard);
   $('heard-right-btn').addEventListener('click', onSaid);
   $('heard-wrong-btn').addEventListener('click', onReveal);
   $('heard-misheard-btn').addEventListener('click', onMisheard);
-  $('feedback-hear-btn').addEventListener('click', onHear);
+  $('feedback-hear-btn').addEventListener('click', () => speakCurrent((state.settings && state.settings.rate) || 0.9));
   $('feedback-next-btn').addEventListener('click', nextCard);
-  $('remediate-hear-btn').addEventListener('click', onHear);
+  $('remediate-hear-btn').addEventListener('click', () => speakCurrent((state.settings && state.settings.rate) || 0.9));
   $('retry-btn').addEventListener('click', onRetry);
   $('moveon-btn').addEventListener('click', nextCard);
   $('end-btn').addEventListener('click', endSession);
@@ -867,6 +1056,7 @@ function resetProgress() {
   if (!window.confirm('Reset all progress in this browser? This cannot be undone.')) return;
   state = newState();
   lastSession = null;
+  resetSessionLocals();
   save();
   setView('home');
 }
@@ -885,8 +1075,6 @@ if (document.readyState === 'loading') {
   trackEvent('app_view', { product: 'zetto' });
 }
 
-// A small, explicit surface for the browser test. It reads state and renders,
-// but it cannot bypass the same scheduling functions the UI uses.
 window.Zetto = {
   getState: () => JSON.parse(JSON.stringify(state)),
   getView: () => view,
@@ -895,6 +1083,12 @@ window.Zetto = {
     enabled: ANALYTICS.enabled === true,
     excludedReason: ANALYTICS.excludedReason || null,
   }),
+  currentTask: () => {
+    const task = currentTask(state);
+    return task ? JSON.parse(JSON.stringify(task)) : null;
+  },
   lessons,
   curriculum,
+  competencies,
+  scenarios,
 };
