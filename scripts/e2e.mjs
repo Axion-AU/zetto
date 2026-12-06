@@ -7,9 +7,8 @@
 //   node scripts/e2e.mjs --no-recognition  # manual session with recognition absent
 //   node scripts/e2e.mjs --url https://axion-au.github.io/zetto/
 //
-// The local run uses ?analytics=verify so the collector accepts a localhost
-// origin; the payload is tagged verification=1 so it can be filtered out. It is
-// intentionally outside `npm test`: it needs a browser and network access.
+// Local runs intercept the collector in Chrome without sending traffic to it.
+// Speech mode uses the opt-in debug bundle and a scripted recogniser.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -18,12 +17,14 @@ import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const dist = join(root, 'dist');
 const args = process.argv.slice(2);
 const urlArgIndex = args.indexOf('--url');
 const targetUrl = urlArgIndex >= 0 ? args[urlArgIndex + 1] : null;
 const speechMode = args.includes('--speech');
 const noRecognition = args.includes('--no-recognition');
+const dist = join(root, speechMode ? 'dist-debug' : 'dist');
+const collector = 'https://analytics.axionventures.com.au';
+assert(!speechMode || (!noRecognition && !targetUrl), '--speech requires a local debug build and recognition');
 
 function findChrome() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
@@ -172,14 +173,11 @@ async function main() {
     for (const [key, value] of new URLSearchParams(query)) parsed.searchParams.set(key, value);
     return parsed.href;
   };
-  const base = noRecognition
-    ? withQuery(targetUrl || localBase, 'analytics=off')
-    : live
-    ? withQuery(targetUrl, 'utm_content=e2e-acceptance')
-    : `${localBase}/?analytics=verify`;
-  const lessonUrl = live
-    ? withQuery(new URL('lesson/', targetUrl).href, 'utm_content=e2e-acceptance')
-    : `${localBase}/lesson/?analytics=verify`;
+  const entry = targetUrl || `${localBase}/`;
+  const analyticsQuery = live ? 'utm_content=e2e-acceptance' : 'analytics=verify';
+  const base = withQuery(entry, analyticsQuery);
+  const lessonUrl = withQuery(new URL('lesson/', entry).href, analyticsQuery);
+  const hiraganaUrl = withQuery(new URL('hiragana/', entry).href, analyticsQuery);
   const userDataDir = join(root, '.e2e-profile-' + process.pid);
   const debuggingPort = 9333 + (process.pid % 500);
 
@@ -213,7 +211,7 @@ async function main() {
     // The live loader deliberately ignores automated browsers. For the live
     // acceptance run, present a normal browser identity so the production
     // funnel is exercised end to end. Local runs use ?analytics=verify instead.
-    if (live && !noRecognition) {
+    if (live) {
       await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
         source: "Object.defineProperty(navigator, 'webdriver', { get: () => false });",
       });
@@ -224,15 +222,46 @@ async function main() {
     }
 
     const events = [];
+    let collectorRequests = 0;
     const responses = new Map();
+    const unexpectedExternal = new Set();
+    if (!live) {
+      // Exercise the shipped track queue and network payload in a real browser
+      // without contacting the collector or counting test traffic in Umami.
+      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${collector}/*` }] });
+      cdp.on('Fetch.requestPaused', async ({ requestId, request }) => {
+        const { pathname } = new URL(request.url);
+        const script = pathname === '/script.js';
+        const scriptBody = `window.umami = { track(name, data) {
+          fetch('${collector}/api/send', {
+            method: 'POST',
+            body: JSON.stringify({ type: 'event', payload: { name, data } })
+          });
+        }, identify() {} };`;
+        await cdp.send('Fetch.fulfillRequest', {
+          requestId,
+          responseCode: script || pathname === '/api/send' ? 200 : 404,
+          responseHeaders: [
+            { name: 'Access-Control-Allow-Origin', value: '*' },
+            { name: 'Content-Type', value: script ? 'application/javascript' : 'application/json' },
+          ],
+          body: Buffer.from(script ? scriptBody : '{}').toString('base64'),
+        });
+      });
+    }
 
     cdp.on('Network.requestWillBeSent', (params) => {
-      const url = params.request.url;
-      if (!url.includes('/api/send')) return;
+      const url = new URL(params.request.url);
+      const isCollector = url.origin === collector && ['/script.js', '/api/send'].includes(url.pathname);
+      if (!live && ['http:', 'https:'].includes(url.protocol) && url.origin !== localBase && !isCollector) {
+        unexpectedExternal.add(url.href);
+      }
+      if (!isCollector) return;
+      collectorRequests += 1;
+      if (url.pathname !== '/api/send') return;
       try {
         const body = JSON.parse(params.request.postData || '{}');
-        const name = body && body.payload && body.payload.name;
-        if (name) events.push(name);
+        if (body?.payload?.name) events.push(body.payload);
       } catch {
         // A pageview or an opaque request; named events are what this run checks.
       }
@@ -265,7 +294,8 @@ async function main() {
       await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
         source: `
           window.__speechQueue = [];
-          window.SpeechRecognition = class {
+          window.SpeechRecognition = undefined;
+          window.webkitSpeechRecognition = class {
             constructor() { this.onresult = null; this.onerror = null; this.onend = null; }
             start() {
               const self = this;
@@ -291,16 +321,17 @@ async function main() {
       });
     }
 
+    const observed = (name) => events.filter((event) => event.name === name);
     const navStarted = Date.now();
     await cdp.send('Page.navigate', { url: base });
     await waitFor("document.readyState === 'complete'");
     await waitFor("!!document.getElementById('start-btn')");
-    if (noRecognition) {
-      assert(await evaluate("window.zettoAnalytics.excludedReason === 'opted-out-query'"), 'analytics opt-out did not apply');
-      assert(await evaluate("document.querySelector('footer a[href=\"./privacy.html\"]') !== null"), 'app privacy link missing');
-    } else {
-      await waitForAnalytics();
+    assert(await evaluate("document.querySelector('footer a[href=\"./privacy.html\"]') !== null"), 'app privacy link missing');
+    if (!live) {
+      const hasDebug = await evaluate("typeof window.Zetto !== 'undefined'");
+      assert(hasDebug === speechMode, 'debug API did not match the selected build');
     }
+    await waitForAnalytics();
 
     // Stranger path: no account, no email. One click builds an adaptive
     // session of comprehension, production, generalisation and transfer tasks.
@@ -336,13 +367,27 @@ async function main() {
         }
         await click('meet-next-btn');
       } else if (await visible('comprehend-block')) {
-        const correct = await evaluate(
-          "(() => { const t = window.Zetto.currentTask(); return t ? t.options.findIndex((o) => o.correct) : -1; })()"
-        );
-        assert(correct >= 0, 'comprehension task has no correct option');
-        await evaluate(`document.querySelector('#option-list button[data-index="${correct}"]').click()`);
+        // Use the correct choice when the debug API is present. On the
+        // production build, follow the correction shown to a learner.
+        const choice = await evaluate(`(() => {
+          const task = window.Zetto?.currentTask();
+          const index = task?.options.findIndex((option) => option.correct) ?? 0;
+          return document.querySelectorAll('#option-list button')[index].textContent;
+        })()`);
+        const select = (text) => evaluate(`Array.from(document.querySelectorAll('#option-list button'))
+          .find((button) => button.textContent === ${JSON.stringify(text)}).click()`);
+        await select(choice);
+        await waitFor("!document.getElementById('feedback-block').hidden || !document.getElementById('remediate-block').hidden");
+        if (await visible('remediate-block')) {
+          const explanation = await evaluate("document.getElementById('remediate-answer').textContent");
+          const answer = /The meaning was “(.+)”\.$/.exec(explanation)?.[1];
+          assert(answer, 'comprehension recovery did not explain the correct meaning');
+          await click('retry-btn');
+          await waitFor("!document.getElementById('comprehend-block').hidden");
+          await select(answer);
+          await waitFor("!document.getElementById('feedback-block').hidden");
+        }
         answered += 1;
-        await waitFor("!document.getElementById('feedback-block').hidden || !document.getElementById('remediate-block').hidden || !document.getElementById('view-summary').hidden");
       } else if (await visible('produce-block')) {
         if (speechMode) {
           await waitFor("!document.getElementById('feedback-block').hidden || !document.getElementById('recognition-block').hidden || !document.getElementById('view-summary').hidden");
@@ -382,26 +427,56 @@ async function main() {
     const produced = await evaluate("document.getElementById('summary-produced').textContent");
     assert(answered >= 6, `expected six answered skills, got ${answered}`);
 
-    if (noRecognition) {
-      assert(manualAnswers > 0, 'no speaking exercise was completed manually');
-      assert(Number(produced) >= 6, `expected six produced skills, got ${produced}`);
-      console.log(`e2e: PASS without recognition (manual answers=${manualAnswers}, produced=${produced})`);
-      return;
-    }
+    if (noRecognition) assert(manualAnswers > 0, 'no speaking exercise was completed manually');
 
-    // Return visit: make the stored last-seen date yesterday, then reload.
-    await evaluate(
-      `localStorage.setItem('zetto.analytics.visit.v1', JSON.stringify({ firstSeen: ${Date.now() - 2 * 86400000}, lastSeen: ${Date.now() - 86400000}, visits: 1 }))`
+    const visitKey = 'zetto.analytics.visit.v1';
+    const dateAgo = (days) => {
+      const date = new Date();
+      date.setDate(date.getDate() - days);
+      return +date;
+    };
+    const seedYesterday = () => evaluate(
+      `localStorage.setItem('${visitKey}', ${JSON.stringify(JSON.stringify({
+        firstSeen: dateAgo(2), lastSeen: dateAgo(1), visits: 1,
+      }))})`
     );
-    await cdp.send('Page.reload');
-    await waitFor("document.readyState === 'complete'");
-    await sleep(900);
+    const readVisits = () => evaluate(`JSON.parse(localStorage.getItem('${visitKey}')).visits`);
+    const navigate = async (url, indicator) => {
+      await cdp.send('Page.navigate', { url });
+      await waitFor(`document.readyState === 'complete' && Boolean(document.querySelector(${JSON.stringify(indicator)}))`);
+      await waitForAnalytics();
+    };
+    const waitForEvent = async (condition, description) => {
+      const deadline = Date.now() + 5000;
+      while (!condition() && Date.now() < deadline) await sleep(40);
+      assert(condition(), `missing recorded event: ${description}`);
+    };
 
-    // The A$12 question lives on the public three-minute lesson.
-    await cdp.send('Page.navigate', { url: lessonUrl });
-    await waitFor("document.readyState === 'complete'");
-    await waitFor("!!document.getElementById('yes')");
+    // Both entry points produce the same daily return event. Navigation
+    // through the landing pages on that day shares the counter.
+    await seedYesterday();
+    await navigate(base, '#start-btn');
+    await waitForEvent(() => observed('return_visit').length === 1, 'app return');
+    assert(await readVisits() === 2, 'app entry must count one visit');
+    await navigate(hiraganaUrl, '[data-cta="lesson"]');
+    await waitForEvent(() => observed('hiragana_view').length === 1, 'hiragana view');
+    assert(await readVisits() === 3, 'hiragana entry must count one visit');
+    await seedYesterday();
+    await evaluate(`(() => {
+      const cta = document.querySelector('[data-cta="lesson"]');
+      cta.href = ${JSON.stringify(lessonUrl)};
+      cta.click();
+    })()`);
+    await waitFor("document.readyState === 'complete' && Boolean(document.getElementById('yes'))");
     await waitForAnalytics();
+    await waitForEvent(() => observed('return_visit').length === 2, 'lesson return');
+    await waitForEvent(() => observed('cta_click').some(({ data }) =>
+      data.page === 'zetto_hiragana' && data.target === 'lesson'), 'hiragana lesson CTA');
+    assert(await readVisits() === 2, 'lesson entry must count one visit');
+    const [appReturn, lessonReturn] = observed('return_visit').map(({ data }) => data);
+    assert(appReturn.days_since_last_visit === 1 && appReturn.visit_number === 2,
+      'return event did not report the expected day gap and visit number');
+    assert(JSON.stringify(appReturn) === JSON.stringify(lessonReturn), 'return payload differs between entry points');
     await evaluate("document.querySelectorAll('.said').forEach((b) => b.click())");
     await click('start');
     await waitFor("!document.getElementById('stop').disabled");
@@ -410,16 +485,44 @@ async function main() {
     await waitFor("document.getElementById('answer').classList.contains('on')");
     await click('yes');
     await waitFor("document.getElementById('reply').classList.contains('on')");
-    await sleep(900);
+    await waitForEvent(() => observed('price_answer').some(({ data }) =>
+      data.page === 'zetto_lesson' && data.answer === 'yes' && data.price_aud === 12), 'lesson price answer');
+    await waitForEvent(() => observed('lesson_complete').some(({ data }) =>
+      data.page === 'zetto_lesson' && data.drill === 'recommendation'), 'standalone lesson completion');
+    await navigate(base, '#start-btn');
+    assert(await readVisits() === 3, 'same-day app re-entry must count one visit');
+
+    if (!live) {
+      const total = collectorRequests;
+      await cdp.send('Page.navigate', { url: withQuery(entry, 'analytics=off') });
+      await waitFor("document.readyState === 'complete' && window.zettoAnalytics?.excludedReason === 'opted-out-query'");
+      await click('start-btn');
+      await waitFor("!document.getElementById('meet-block').hidden");
+      assert(collectorRequests === total, 'analytics opt-out still made collector requests');
+      assert(await readVisits() === 3, 'analytics opt-out changed the visit count');
+    }
 
     const elapsed = practiceAt - navStarted;
     const required = ['lesson_start', 'step_complete', 'lesson_complete', 'return_visit', 'price_answer'];
-    const missing = required.filter((name) => !events.includes(name));
+    const missing = required.filter((name) => !observed(name).length);
     const badResponses = [...responses.entries()].filter(([, status]) => status >= 400);
 
     assert(Number(produced) >= 6, `expected six produced skills, got ${produced}`);
     assert(elapsed < 30000, `stranger path took ${elapsed}ms, expected under 30000ms`);
-    assert(missing.length === 0, `missing events: ${missing.join(', ')} (saw ${events.join(', ')})`);
+    assert(missing.length === 0, `missing events: ${missing.join(', ')}`);
+    const appSteps = observed('step_complete').filter(({ data }) => data.page !== 'zetto_lesson');
+    assert(appSteps.length >= answered, 'app did not emit a step event for each answered skill');
+    for (const { data } of appSteps) {
+      assert(typeof data.lesson === 'string' && typeof data.frame === 'string' &&
+        ['comprehend', 'produce', 'generalise', 'transfer'].includes(data.kind) &&
+        ['success', 'fixed', 'hold', 'miss'].includes(data.outcome) &&
+        typeof data.ms_bucket === 'string', 'app step event is missing its curriculum or timing fields');
+      assert(Object.keys(data).every((key) =>
+        ['lesson', 'frame', 'kind', 'outcome', 'ms_bucket', 'verification', 'utm_content'].includes(key)),
+      'app step event contains unexpected data');
+    }
+    assert(observed('return_visit').length === 2, 'a same-day visit emitted a duplicate return');
+    assert(unexpectedExternal.size === 0, `unexpected external requests: ${[...unexpectedExternal].join(', ')}`);
     assert(badResponses.length === 0, `collector returned an error: ${JSON.stringify(badResponses)}`);
     if (speechMode) {
       assert(wrongDone && sawMismatch, 'speech mode did not exercise a wrong-word mismatch');
@@ -434,7 +537,7 @@ async function main() {
       console.log(`e2e: mismatch comparison = ${mismatchText}`);
       console.log(`e2e: retry feedback = ${fixedText}`);
     }
-    console.log(`e2e: events = ${events.join(', ')}`);
+    console.log(`e2e: events = ${events.map(({ name }) => name).join(', ')}`);
     console.log(`e2e: collector responses = ${JSON.stringify([...responses.entries()])}`);
   } finally {
     if (cdp) cdp.close();

@@ -22,9 +22,9 @@ enumerated properties.
 | `app_view` | `/` | The learner app rendered. | Measured |
 | `lesson_view` | `/lesson/` | The three-minute lesson rendered. | Measured |
 | `hiragana_view` | `/hiragana/` | The hiragana landing page rendered. | Measured |
-| `lesson_start` | `/`, `/lesson/` | A practice session or drill started. On `/` the `mode` says mixed or focused; on `/lesson/` the `trigger` says said-it or drill. | Measured |
-| `step_complete` | `/`, `/lesson/` | One practice step finished. On `/` it carries `phrase`, `outcome`, `ms_bucket`, `phase`, `box_before`, `box_after`. On `/lesson/` it carries `step`, `phrase`/`drill`, `index`/`elapsed_s`. | Measured |
-| `lesson_complete` | `/`, `/lesson/` | The session or drill reached its end. Carries `produced`, `phrases`, `median_bucket` or `elapsed_s`. | Measured |
+| `lesson_start` | `/`, `/lesson/` | A practice session or drill started. On `/` the `mode` says `adaptive` or `lesson`; on `/lesson/` the `trigger` says said-it or drill. | Measured |
+| `step_complete` | `/`, `/lesson/` | One practice step finished. On `/` it carries `lesson` (competency), `kind`, `frame`, `outcome`, `ms_bucket`. On `/lesson/` it carries `step`, `phrase`/`drill`, `index`/`elapsed_s`. | Measured |
+| `lesson_complete` | `/`, `/lesson/` | The session or drill reached its end. Carries `completed`, `produced`, `skills`, `median_bucket` on the app and `elapsed_s` on the standalone lesson. | Measured |
 | `return_visit` | `/`, `/lesson/`, `/hiragana/` | This browser loaded a page on a later local calendar day. Carries `days_since_last_visit` and `visit_number`. | Inferred |
 | `price_answer` | `/lesson/` | The answer to "Would you pay A$12 a month?". Carries `answer` (`yes` or `no`) and `price_aud`. | Measured (stated intent) |
 | `price_interest_yes` / `price_interest_no` | `/lesson/` | The original named price events, kept for continuity. Carry `price`, `amount`, `currency`, `interval`. | Measured (stated intent) |
@@ -52,8 +52,8 @@ enumerated properties.
   counter and payload through the analytics loader. Browsers with Web Locks
   serialize counter updates across tabs. Clearing site data or changing
   browsers or devices starts a new counter.
-- **Learning outcome.** `step_complete` records the adaptive task’s competency, kind, frame, outcome and response-time
-  bucket. Standalone lesson steps instead report their own fixed lesson fields.
+- **Learning outcome.** `step_complete` records the adaptive task’s competency, kind, frame,
+  outcome and response-time bucket. Standalone lesson steps instead report their own fixed lesson fields.
 - **Willingness to pay.** `price_answer` is a stated answer to a hypothetical
   question. It is not a purchase, a card, a trial or a commitment. Treat a
   `yes` as interest to follow up, never as revenue.
@@ -74,25 +74,28 @@ enumerated properties.
 
 ## Verification mode
 
-The acceptance browser run needs to exercise the real collector from a local
-build. `?analytics=verify` is accepted only on `localhost` or `127.0.0.1`. It
-skips the automation and host gates, still honours opt-out, DNT and GPC, and
-tags every event with `verification: 1` so test traffic is filterable in Umami.
-It has no effect on the live origin.
+The local acceptance run uses `?analytics=verify`, which is accepted only on
+`localhost` or `127.0.0.1`. It skips the automation and host checks, honours
+opt-out, DNT and GPC, and tags events with `verification: 1`. The suite
+intercepts collector requests locally.
 
 ## Reproduce the acceptance run
 
 ```bash
-npm test                                  # 31 deterministic tests, including content truth
-node scripts/build.mjs
-node scripts/e2e.mjs                      # local dist, real headless Chrome
-CHROME_PATH=/path/to/chrome node scripts/e2e.mjs --url https://axion-au.github.io/zetto/
+npm ci
+npm test
+npm run lint
+npm run typecheck
+npm run build
+npm run test:e2e -- --no-recognition
+ZETTO_DEBUG=1 npm run build
+npm run test:e2e -- --speech
 ```
 
-The local run asserts all five required events (`lesson_start`,
-`step_complete`, `lesson_complete`, `return_visit`, `price_answer`), that the
-stranger path reaches the first timed practice in under 30 seconds, and that the
-collector answers with a 2xx. It prints the event sequence and the timing.
+Use Node 24 and Chromium or Chrome. Set `CHROME_PATH` if browser discovery
+cannot find it. The suite runs the adaptive and standalone paths, validates
+event payloads and privacy exclusions, and verifies that the daily return
+counter is shared across pages.
 
 ## What this does not do
 

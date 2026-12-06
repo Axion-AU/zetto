@@ -17,21 +17,24 @@ The live product is a static web app at **https://axion-au.github.io/zetto/** (a
 
 ## Run it locally
 
-Requires Node 20+ (no install step for the product).
+Use Node 24 for development and browser acceptance. The static build has no runtime dependencies.
 
 ```bash
-npm test            # 31 automated tests: scheduling, data, wiring, analytics, content truth
+npm ci              # installs the TypeScript development tool
+npm test
+npm run lint
+npm run typecheck
 npm run build:web   # writes the static site to dist/
 python3 -m http.server 8000 --directory dist
 # open http://localhost:8000/
-node scripts/e2e.mjs # real-browser acceptance run (needs a Chrome binary)
+npm run test:e2e -- --no-recognition # browser acceptance with Chrome
 ```
 
-The app is plain HTML, CSS, and ES modules. There is no bundler, no dependency install, and no build-time secret.
+The build copies plain HTML, CSS, and ES modules. It needs no build-time secret.
 
 ## Deploy
 
-Push to `main`. `.github/workflows/deploy.yml` runs the tests, builds `dist/` with `node scripts/build.mjs`, and publishes it with GitHub Pages. The product is copied to `dist/` and `dist/lesson/`; the standalone `public/lesson/` and `public/hiragana/` pages are copied over their paths. So `https://axion-au.github.io/zetto/`, `/zetto/lesson/` and `/zetto/hiragana/` all deploy from one build.
+Push to `main`. `.github/workflows/deploy.yml` runs the unit tests, lint, type check, and Chrome acceptance before publishing the static bundle to GitHub Pages. The product is copied to `dist/` and `dist/lesson/`; the standalone `public/lesson/` and `public/hiragana/` pages are copied over their paths. So `https://axion-au.github.io/zetto/`, `/zetto/lesson/` and `/zetto/hiragana/` all deploy from one build.
 
 ## Repository map
 
@@ -44,7 +47,7 @@ Push to `main`. `.github/workflows/deploy.yml` runs the tests, builds `dist/` wi
 | `scripts/content-reference.mjs` | Reviewed kana/romaji truth that every shipped phrase is checked against |
 | `scripts/e2e.mjs` | Real-browser acceptance run against a built site or the live URL |
 | `docs/ANALYTICS.md` | Event dictionary, privacy controls, and measured-versus-inferred notes |
-| `app/`, `src/`, `docs/` | Earlier Expo/Gemini prototype and its research notes. Not built, not deployed. Kept for history. |
+| `docs/` | Product and historical prototype research |
 
 ## Limitations a real user would still hit
 
