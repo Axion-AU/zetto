@@ -27,7 +27,9 @@ npm run typecheck
 npm run build:web   # writes the static site to dist/
 python3 -m http.server 8000 --directory dist
 # open http://localhost:8000/
-npm run test:e2e -- --no-recognition # browser acceptance with Chrome
+npm run test:e2e -- --no-recognition # production browser acceptance with Chrome
+ZETTO_DEBUG=1 npm run build          # writes dist-debug/
+npm run test:e2e -- --speech         # browser acceptance with scripted recognition
 ```
 
 The build copies plain HTML, CSS, and ES modules. It needs no build-time secret.
