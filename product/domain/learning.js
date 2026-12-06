@@ -213,12 +213,15 @@ export function buildQueue(state, curriculum, now = Date.now(), cap = SESSION_CA
   return queue.slice(0, cap);
 }
 
-export function startSession(state, curriculum, now = Date.now()) {
-  const ids = buildQueue(state, curriculum, now);
-  state.active = ids.length
-    ? { ids, index: 0, step: 'meet', results: [], startedAt: now, lastResult: null }
+export function startSessionFromIds(state, ids, now = Date.now()) {
+  state.active = ids && ids.length
+    ? { ids: ids.slice(), index: 0, step: 'meet', results: [], startedAt: now, lastResult: null }
     : null;
   return state.active;
+}
+
+export function startSession(state, curriculum, now = Date.now()) {
+  return startSessionFromIds(state, buildQueue(state, curriculum, now), now);
 }
 
 export function pushResult(state, result) {

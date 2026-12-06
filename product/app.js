@@ -164,6 +164,7 @@ const machine = createSessionMachine({
   state,
   curriculum,
   lessons,
+  coach: debugEnabled() && window.zettoCoach ? window.zettoCoach : undefined,
   hooks: {
     render: () => render(),
     save,

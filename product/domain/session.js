@@ -9,7 +9,16 @@
 // timers, recognition and analytics are injected hooks, not imported globals.
 
 import { phraseById } from '../curriculum.js';
-import { FAST_MS, SLOW_MS, applyHold, applyMiss, applyPractice, applySuccess, finishSession, pushResult, startSession } from './learning.js';
+import {
+  FAST_MS,
+  SESSION_CAP,
+  SLOW_MS,
+  dueIds,
+  finishSession,
+  pushResult,
+  startSessionFromIds,
+} from './learning.js';
+import { coachAdapter } from '../adapters/adaptive-coach.js';
 import { checkTranscript } from './evaluation.js';
 import { responseBucket } from '../activation.js';
 
@@ -38,6 +47,7 @@ export function createSessionMachine(options) {
   let state = options.state;
   const curriculum = options.curriculum;
   const hooks = options.hooks || {};
+  const coach = coachAdapter({ coach: options.coach });
   const now = options.now || Date.now;
   const noop = () => {};
   const render = hooks.render || noop;
@@ -164,28 +174,16 @@ export function createSessionMachine(options) {
     const at = now();
     const before = state.phrases[card.id] || null;
     const rounded = ms == null ? null : Math.round(ms);
+    const outcome = kind === 'success' && machine.retrying ? 'fixed' : kind;
+    const decision = coach.record({ itemId: card.id, outcome, ms, at, state });
     /** @type {any} */
-    let result;
-    if (kind === 'success') {
-      if (machine.retrying) {
-        applyPractice(state, card.id, ms, at);
-        result = { id: card.id, outcome: 'fixed', ms: rounded, at };
-      } else {
-        applySuccess(state, card.id, ms, at);
-        result = { id: card.id, outcome: 'success', ms: rounded, at };
-      }
-      machine.retrying = false;
-      machine.step = 'feedback';
-    } else if (kind === 'miss') {
-      applyMiss(state, card.id, ms, at);
-      result = { id: card.id, outcome: 'miss', ms: rounded, at };
-      machine.retrying = false;
-      machine.step = 'remediate';
-    } else {
-      applyHold(state, card.id, ms, at);
-      result = { id: card.id, outcome: 'hold', ms: rounded, at };
-      machine.retrying = false;
-      machine.step = 'feedback';
+    const result = { id: card.id, outcome, ms: rounded, at };
+    machine.retrying = false;
+    machine.step = outcome === 'miss' ? 'remediate' : 'feedback';
+    if (!decision.accepted) {
+      // A coach that refuses an outcome still gets the result reported; the
+      // local record simply was not changed by it.
+      track('coach_rejected', { item: card.id, outcome });
     }
     active.step = machine.step;
     active.lastResult = result;
@@ -213,7 +211,15 @@ export function createSessionMachine(options) {
       emit();
       return true;
     }
-    const created = startSession(state, curriculum, now());
+    const at = now();
+    const selected = coach.select({
+      candidateIds: curriculum.phrases.map((phrase) => phrase.id),
+      dueIds: dueIds(state, curriculum, at),
+      now: at,
+      limit: SESSION_CAP,
+      state,
+    });
+    const created = startSessionFromIds(state, selected.ids, at);
     if (!created) return false;
     cancel();
     machine.step = 'meet';
@@ -233,8 +239,15 @@ export function createSessionMachine(options) {
     }
     const lesson = (options.lessons || []).find((item) => item.id === lessonId);
     if (!lesson) return false;
-    const pool = { phrases: curriculum.phrases.filter((phrase) => phrase.lesson === lessonId) };
-    const created = startSession(state, pool, now());
+    const at = now();
+    const selected = coach.select({
+      candidateIds: lesson.phrases.map((phrase) => phrase.id),
+      dueIds: dueIds(state, { phrases: lesson.phrases }, at),
+      now: at,
+      limit: SESSION_CAP,
+      state,
+    });
+    const created = startSessionFromIds(state, selected.ids, at);
     if (!created) return false;
     cancel();
     machine.step = 'meet';

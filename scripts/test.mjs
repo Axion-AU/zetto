@@ -18,6 +18,7 @@ import { browserRecognitionProvider, typedRecognitionProvider } from '../product
 import { silentSynthesisProvider } from '../product/services/speech-synthesis.js';
 import { createStorage } from '../product/services/storage.js';
 import { createSessionMachine, PHASES } from '../product/domain/session.js';
+import { localCoachAdapter } from '../product/adapters/adaptive-coach.js';
 import {
   BOX_DAYS,
   DAY_MS,
@@ -819,6 +820,54 @@ test('the session machine walks idle to summary with retrying inside the machine
   machine.finish(true);
   assert.equal(machine.snapshot().phase, 'summary');
   assert.equal(state.sessions.length, 1);
+});
+
+test('the local coach adapter selects and records behind the contract', () => {
+  const adapter = localCoachAdapter();
+  const state = newState(BASE);
+  const selection = adapter.select({
+    candidateIds: curriculum.phrases.map((phrase) => phrase.id),
+    dueIds: [],
+    now: BASE,
+    limit: SESSION_CAP,
+    state,
+  });
+  assert.equal(selection.ids.length, NEW_PER_SESSION);
+  assert.equal(selection.reason, 'local-box-scheduler');
+  const decision = adapter.record({ itemId: selection.ids[0], outcome: 'success', ms: 1500, at: BASE, state });
+  assert.equal(decision.accepted, true);
+  assert.equal(decision.box, 1);
+  assert.equal(decision.due, BASE + DAY_MS);
+});
+
+test('a custom coach replaces local scheduling without touching the machine code', () => {
+  const state = newState(BASE);
+  const calls = [];
+  let captured = null;
+  const fakeCoach = {
+    id: 'fake-coach',
+    select: () => { calls.push('select'); return { ids: ['ask-1'], reason: 'fake' }; },
+    record: (request) => {
+      calls.push('record:' + request.outcome);
+      return { due: null, box: 0, accepted: true };
+    },
+  };
+  const machine = createSessionMachine({
+    state,
+    curriculum,
+    lessons,
+    coach: fakeCoach,
+    hooks: {
+      listen: (attempt, cb) => { captured = cb; return { abort() {} }; },
+      startTimer: () => {},
+      stopTimer: () => 1500,
+    },
+  });
+  machine.begin();
+  assert.deepEqual(state.active.ids, ['ask-1']);
+  machine.say();
+  captured.onResult({ transcript: curriculum.phrases.find((item) => item.id === 'ask-1').kana });
+  assert.deepEqual(calls, ['select', 'record:success']);
 });
 
 test('window.Zetto is absent on a live origin and present behind the debug flag', async () => {
